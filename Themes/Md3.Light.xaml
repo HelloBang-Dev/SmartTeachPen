@@ -1,0 +1,31 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- SmartTeachPen MD3 浅色主题令牌 -->
+    <SolidColorBrush x:Key="MdPrimary" Color="#00879B"/>
+    <SolidColorBrush x:Key="MdOnPrimary" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="MdPrimaryContainer" Color="#B4EBF6"/>
+    <SolidColorBrush x:Key="MdOnPrimaryContainer" Color="#001F24"/>
+
+    <SolidColorBrush x:Key="MdSurface" Color="#FAFDFE"/>
+    <SolidColorBrush x:Key="MdSurfaceContainerLow" Color="#F4F7F9"/>
+    <SolidColorBrush x:Key="MdSurfaceContainer" Color="#EFF2F4"/>
+    <SolidColorBrush x:Key="MdSurfaceContainerHigh" Color="#E8ECEE"/>
+
+    <SolidColorBrush x:Key="MdOnSurface" Color="#191C1D"/>
+    <SolidColorBrush x:Key="MdOnSurfaceVariant" Color="#3F494B"/>
+    <SolidColorBrush x:Key="MdOutline" Color="#BFC9CB"/>
+    <SolidColorBrush x:Key="MdOutlineVariant" Color="#DCE4E6"/>
+
+    <SolidColorBrush x:Key="MdHover" Color="#0F000000"/>
+    <SolidColorBrush x:Key="MdPressed" Color="#1F000000"/>
+    <SolidColorBrush x:Key="MdError" Color="#B3261E"/>
+    <SolidColorBrush x:Key="MdTransparent" Color="Transparent"/>
+    <!-- 设置页专用 -->
+    <SolidColorBrush x:Key="MdAppBar" Color="#7C6BF0"/>
+    <SolidColorBrush x:Key="MdOnAppBar" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="MdCard" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="MdLink" Color="#5B4BE0"/>    <!-- 半透明浮层（点名） -->
+    <SolidColorBrush x:Key="MdOverlaySurface" Color="#F2FFFFFF"/>
+    <SolidColorBrush x:Key="MdOverlayBorder" Color="#4D000000"/>    <SolidColorBrush x:Key="MdRollText" Color="#000000"/>
+    <SolidColorBrush x:Key="MdOverlayButton" Color="#14000000"/>
+</ResourceDictionary>

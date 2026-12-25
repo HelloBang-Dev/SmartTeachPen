@@ -1,0 +1,47 @@
+<Window x:Class="SmartTeachPen.InfoWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SmartTeachPen"
+        Width="820" Height="640"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        FontFamily="HarmonyOS Sans SC, Microsoft YaHei UI"
+        UseLayoutRounding="True">
+
+    <Border CornerRadius="14" Background="{DynamicResource MdSurface}"
+            BorderBrush="{DynamicResource MdOutlineVariant}" BorderThickness="1">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="54"/>
+                <RowDefinition/>
+            </Grid.RowDefinitions>
+
+            <!-- 顶栏 -->
+            <Border Background="{DynamicResource MdAppBar}" CornerRadius="14,14,0,0"
+                    MouseLeftButtonDown="Header_MouseLeftButtonDown">
+                <Grid Margin="22,0,12,0">
+                    <TextBlock x:Name="TitleText" Text="开源许可"
+                               FontSize="16" FontWeight="SemiBold"
+                               Foreground="{DynamicResource MdOnAppBar}" VerticalAlignment="Center"/>
+                    <Button Content="✕" Click="Close_Click" Width="32" Height="32"
+                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                            FontSize="13" Cursor="Hand"
+                            Foreground="{DynamicResource MdOnAppBar}"
+                            Background="Transparent" BorderThickness="0"/>
+                </Grid>
+            </Border>
+
+            <!-- 正文（可选中复制） -->
+            <Border Grid.Row="1" Margin="22,16,22,20" CornerRadius="10"
+                    Background="{DynamicResource MdSurfaceContainerLow}"
+                    BorderBrush="{DynamicResource MdOutlineVariant}" BorderThickness="1">
+                <TextBox x:Name="BodyText" IsReadOnly="True" BorderThickness="0"
+                         Background="Transparent" Padding="16,14"
+                         TextWrapping="Wrap" AcceptsReturn="True"
+                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                         FontSize="12.5" Foreground="{DynamicResource MdOnSurface}"
+                         CaretBrush="Transparent"/>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

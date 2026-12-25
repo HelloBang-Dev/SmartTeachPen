@@ -1,0 +1,58 @@
+<Window x:Class="SmartTeachPen.RollCallWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="随机点名"
+        Width="1000" Height="420"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStartupLocation="CenterScreen"
+        Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
+        FontFamily="HarmonyOS Sans SC, Microsoft YaHei UI"
+        UseLayoutRounding="True"
+        MouseLeftButtonUp="Root_MouseLeftButtonUp"
+        MouseRightButtonUp="Root_MouseRightButtonUp"
+        KeyDown="Root_KeyDown">
+
+    <Border Background="{DynamicResource MdOverlaySurface}"
+            BorderBrush="{DynamicResource MdOverlayBorder}" BorderThickness="1"
+            CornerRadius="0">
+        <Grid>
+            <!-- 图标 + 姓名：作为一个整体居中 -->
+            <StackPanel Orientation="Horizontal"
+                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Viewbox x:Name="PersonIcon" Width="112" Height="112" Margin="0,0,40,0">
+                    <Path Stroke="{DynamicResource MdRollText}" StrokeThickness="3.4"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          StrokeLineJoin="Round" Fill="Transparent"
+                          Width="100" Height="100"
+                          Data="M 50,17 A 16.5,16.5 0 1 1 49.9,17 Z M 18,86 C 18,68.8 32.4,57.5 50,57.5 C 67.6,57.5 82,68.8 82,86"/>
+                </Viewbox>
+
+                <Viewbox x:Name="NameBox" MaxHeight="150"
+                         VerticalAlignment="Center" Stretch="Uniform" StretchDirection="DownOnly">
+                    <TextBlock x:Name="NameText"
+                               Text="HelloBang"
+                               FontSize="126" FontWeight="Bold"
+                               Foreground="{DynamicResource MdRollText}"/>
+                </Viewbox>
+            </StackPanel>
+
+            <!-- 右上角关闭按钮：避免点名框挡住 PPT 时无法关掉 -->
+            <Border x:Name="CloseButton" Width="46" Height="46" CornerRadius="23"
+                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Margin="0,18,18,0" Cursor="Hand"
+                    Background="{DynamicResource MdOverlayButton}"
+                    MouseLeftButtonUp="Close_Click">
+                <Path Width="16" Height="16" Stretch="Uniform"
+                      Stroke="{DynamicResource MdRollText}" StrokeThickness="2.2"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                      Data="M 2,2 L 14,14 M 14,2 L 2,14"/>
+            </Border>
+
+            <!-- 左下角标识 -->
+            <TextBlock Text="SmartTeachPen随机点名"
+                       FontSize="15" Margin="28,0,0,22"
+                       VerticalAlignment="Bottom" HorizontalAlignment="Left"
+                       Foreground="{DynamicResource MdRollText}" Opacity="0.92"/>
+        </Grid>
+    </Border>
+</Window>
