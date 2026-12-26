@@ -1,5 +1,9 @@
-[![Banner](点击链接加入群聊【SmartTeachPen】：https://qm.qq.com/q/HWOfrFUKgU)
+<p align="center">
+  <img src="Assets/Applogo/black.png" width="128" alt="SmartTeachPen">
+</p>
+
 # SmartTeachPen
+
 > 版本：1.0.01 阿尼尔娜 Anirna
 
 SmartTeachPen 是一款适用于班级大屏的屏幕批注工具，可以帮助教师便捷的进行快速批注，提高课堂时长利用率。
