@@ -25,6 +25,7 @@ public partial class WeatherWindow : Window
             await LoadAsync();
             _ready.TrySetResult();
         };
+        ContentRendered += (_, _) => Anim.WindowIn(this, 0.95, 190);   // 天气卡从主栏一侧弹出
     }
 
     private void ApplyThemeResources()

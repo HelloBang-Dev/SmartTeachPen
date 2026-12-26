@@ -4,6 +4,7 @@
         xmlns:ctrl="clr-namespace:SmartTeachPen.Controls"
         Title="天气" Width="340" SizeToContent="Height"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Opacity="0"
         WindowStartupLocation="Manual" ResizeMode="NoResize"
         Topmost="True" ShowInTaskbar="False"
         FontFamily="HarmonyOS Sans SC, Microsoft YaHei UI"
