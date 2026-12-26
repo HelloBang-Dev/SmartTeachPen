@@ -3,7 +3,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="Assets/Applogo/white.png">
-    <img src="Assets/Applogo/black.png" width="144" alt="SmartTeachPen Logo">
+    <img src="Assets/logo.png" width="144" alt="SmartTeachPen Logo">
   </picture>
 </p>
 
