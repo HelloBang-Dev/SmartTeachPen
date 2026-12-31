@@ -35,6 +35,9 @@ public sealed class AppSettings
     /// <summary>尺规与笔迹吸附的判定距离（像素）。</summary>
     public double RulerSnap { get; set; } = 14;
 
+    /// <summary>超级恢复：退出批注时清空板书并留快照，下次可一键找回。</summary>
+    public bool RestoreBoard { get; set; } = true;
+
     // ---- 课堂 ----
     public bool RollCallNoRepeat { get; set; } = true;
     public string RollCallListPath { get; set; } = "";

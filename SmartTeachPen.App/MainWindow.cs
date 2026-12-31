@@ -16,6 +16,8 @@ public sealed class MainWindow : Window
     private bool _eraser;
     private bool _clickThrough;
     private PixelPoint _pressPos;
+    private bool _capsuleDragging;
+    private Point _capsuleFrom;
     private SettingsWindow? _settings;
     private ToastWindow? _toast;
     private DispatcherTimer? _toastTimer;
@@ -206,6 +208,7 @@ public sealed class MainWindow : Window
             // 批注模式专属工具：随模式显隐，不进组件库
             stack.Children.Add(new Ui.CapButton("\uE7A7", "撤销", () => _layer.Undo(), _cfg.Scale, P));
             stack.Children.Add(new Ui.CapButton("\uE74D", "清屏", () => _layer.Clear(), _cfg.Scale, P));
+            stack.Children.Add(new Ui.CapButton("\uE777", "超级恢复", SuperRestore, _cfg.Scale, P));
             var rulerBtn = new Ui.CapButton(_layer.RulerMode == "protractor" ? "角" : "尺", "尺规（直尺 / 量角器）", ToggleRuler, _cfg.Scale, P, accentWhenActive: true);
             rulerBtn.Active = _layer.RulerMode != "off";
             stack.Children.Add(rulerBtn);
@@ -230,20 +233,9 @@ public sealed class MainWindow : Window
         stack.Children.Add(badge);
 
         var hitArea = new Border { Background = Brushes.Transparent };
-        hitArea.PointerPressed += (_, e) =>
-        {
-            if (!Ui.IsPress(e, this)) return;
-            _pressPos = Position;
-            // 空白处都能拖；没挪动位置就当成一次点击（展开 / 收起）
-            BeginMoveDrag(e);
-        };
-        hitArea.PointerReleased += (_, _) =>
-        {
-            if (Position == _pressPos) ToggleExpand();
-            _cfg.CapsuleX = Position.X;
-            _cfg.CapsuleY = Position.Y;
-            _cfg.Save();
-        };
+        hitArea.PointerPressed += (_, e) => CapsulePress(e, hitArea);
+        hitArea.PointerMoved += (_, e) => CapsuleMove(e);
+        hitArea.PointerReleased += (_, e) => CapsuleRelease(e);
 
         var root = new Border
         {
@@ -329,19 +321,9 @@ public sealed class MainWindow : Window
         };
         ToolTip.SetTip(face, $"SmartTeachPen {App.Version} · 点一下展开，按住可拖");
 
-        face.PointerPressed += (_, e) =>
-        {
-            if (!Ui.IsPress(e, this)) return;
-            _pressPos = Position;
-            BeginMoveDrag(e);
-        };
-        face.PointerReleased += (_, _) =>
-        {
-            if (Position == _pressPos) ToggleExpand();
-            _cfg.CapsuleX = Position.X;
-            _cfg.CapsuleY = Position.Y;
-            _cfg.Save();
-        };
+        face.PointerPressed += (_, e) => CapsulePress(e, face);
+        face.PointerMoved += (_, e) => CapsuleMove(e);
+        face.PointerReleased += (_, e) => CapsuleRelease(e);
         face.AddHandler(InputElement.PointerPressedEvent, OnCapsuleRightClick, Avalonia.Interactivity.RoutingStrategies.Tunnel);
 
         Content = face;
@@ -372,19 +354,9 @@ public sealed class MainWindow : Window
         };
         ToolTip.SetTip(badge, $"SmartTeachPen {App.Version} · 拖动移动，点一下展开/收纳");
         // 圆牌当把手用：拖动挪窗口，点一下（没挪动）展开 / 收纳，不再跳设置
-        badge.PointerPressed += (_, e) =>
-        {
-            if (!Ui.IsPress(e, this)) return;
-            _pressPos = Position;
-            BeginMoveDrag(e);
-        };
-        badge.PointerReleased += (_, _) =>
-        {
-            if (Position == _pressPos) ToggleExpand();
-            _cfg.CapsuleX = Position.X;
-            _cfg.CapsuleY = Position.Y;
-            _cfg.Save();
-        };
+        badge.PointerPressed += (_, e) => CapsulePress(e, badge);
+        badge.PointerMoved += (_, e) => CapsuleMove(e);
+        badge.PointerReleased += (_, e) => CapsuleRelease(e);
         return badge;
     }
 
@@ -568,6 +540,12 @@ public sealed class MainWindow : Window
         {
             // 退出批注：批注笔收纳栏跟着收回
             if (_tools is not null) { _tools.Close(); _tools = null; }
+            // 超级恢复：先把这一屏板书存好再清空，下节课一键找回
+            if (_cfg.RestoreBoard && _layer.StrokeCount > 0)
+            {
+                _layer.SaveSession();
+                _layer.Clear();
+            }
             _layer.Leave();
             _escHook.Uninstall();
             _annotating = false;
@@ -591,8 +569,54 @@ public sealed class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// 主栏自己处理拖动：按下记住起点，按住移动才挪窗，松手时位置没变才算一次点击。
+    /// 不用 BeginMoveDrag——它会进入系统拖窗循环，松手事件被吃掉，点圆牌就展不开。
+    /// </summary>
+    private void CapsulePress(PointerPressedEventArgs e, Control owner)
+    {
+        if (!Ui.IsPress(e, this)) return;
+        _pressPos = Position;
+        _capsuleFrom = e.GetPosition(this);
+        _capsuleDragging = true;
+        e.Pointer.Capture(owner);
+    }
+
+    private void CapsuleMove(PointerEventArgs e)
+    {
+        if (!_capsuleDragging) return;
+        var p = e.GetPosition(this);
+        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
+        var dx = (p.X - _capsuleFrom.X) * scale;
+        var dy = (p.Y - _capsuleFrom.Y) * scale;
+        if (Math.Abs(dx) < 3 && Math.Abs(dy) < 3) return;
+        Position = new PixelPoint((int)(_pressPos.X + dx), (int)(_pressPos.Y + dy));
+    }
+
+    private void CapsuleRelease(PointerReleasedEventArgs e)
+    {
+        if (!_capsuleDragging) return;
+        _capsuleDragging = false;
+        e.Pointer.Capture(null);
+        if (Position == _pressPos) ToggleExpand();
+        _cfg.CapsuleX = Position.X;
+        _cfg.CapsuleY = Position.Y;
+        _cfg.Save();
+    }
+
     /// <summary>调试用（--annotate）：直接进批注模式，省得手点主栏。</summary>
     public void ToggleAnnotateDebug() => ToggleAnnotate();
+
+    /// <summary>超级恢复：把上一次退出批注时的板书放回画布。</summary>
+    private void SuperRestore()
+    {
+        if (!_layer.RestoreSession())
+        {
+            ShowToast("没有可恢复的板书");
+            return;
+        }
+        ShowToast("已恢复上一次板书");
+    }
 
     private void ToggleClickThrough()
     {

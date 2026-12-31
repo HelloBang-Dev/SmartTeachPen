@@ -832,6 +832,15 @@ public sealed class SettingsWindow : Window
     {
         var panel = Page("高级", "排障用：配置、日志、诊断信息都在这儿。");
 
+        Group("板书");
+        panel.Children.Add(Row("退出批注时清空板书",
+            "清空后可用主栏「超级恢复」找回。",
+            Toggle(_cfg.RestoreBoard, on =>
+            {
+                _cfg.RestoreBoard = on;
+                _cfg.Save();
+            })));
+
         Group("本机文件");
         panel.Children.Add(Row("配置文件", AppPaths.ConfigFile, TextButton("打开目录", () => OpenFolder(AppPaths.Config))));
 

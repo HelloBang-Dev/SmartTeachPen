@@ -2,6 +2,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using System.IO;
+using System.Text.Json;
 
 namespace SmartTeachPen.App;
 
@@ -77,6 +79,81 @@ public sealed class InkSurface : Control
     }
 
     public int StrokeCount => _strokes.Count;
+
+    /// <summary>超级恢复：上次退出批注时的板书落盘位置。</summary>
+    private static string RestoreFile => Path.Combine(AppPaths.Data, "superrestore.json");
+
+    public bool HasRestore => File.Exists(RestoreFile);
+
+    /// <summary>把当前这一屏板书存成「上一次板书」，退出批注后还能一键找回（超级恢复）。</summary>
+    public void SaveSession()
+    {
+        try
+        {
+            if (_strokes.Count == 0) return;
+            var items = _strokes.Select(s => new StrokeDto
+            {
+                C = s.Brush is ISolidColorBrush b ? b.Color.ToUInt32() : 0xFFFF3B30,
+                W = Math.Round(s.Width, 2),
+                P = s.Points.SelectMany(p => new[] { Math.Round(p.X, 1), Math.Round(p.Y, 1) }).ToArray(),
+                S = s.Widths.Select(w => Math.Round(w, 1)).ToArray()
+            }).ToList();
+            Directory.CreateDirectory(AppPaths.Data);
+            File.WriteAllText(RestoreFile, JsonSerializer.Serialize(items));
+            Log.Info($"超级恢复：已保存 {items.Count} 笔板书");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("保存板书快照失败", ex);
+        }
+    }
+
+    /// <summary>把上一次板书放回画布；可以撤销回放之前的样子。</summary>
+    public bool RestoreSession()
+    {
+        try
+        {
+            if (!File.Exists(RestoreFile)) return false;
+            var items = JsonSerializer.Deserialize<List<StrokeDto>>(File.ReadAllText(RestoreFile));
+            if (items is null || items.Count == 0) return false;
+
+            PushHistory();
+            _strokes.Clear();
+            foreach (var item in items)
+            {
+                var points = new List<Point>(item.P.Length / 2);
+                for (var i = 0; i + 1 < item.P.Length; i += 2)
+                    points.Add(new Point(item.P[i], item.P[i + 1]));
+                if (points.Count == 0) continue;
+                var widths = item.S.Length == points.Count
+                    ? item.S.ToList()
+                    : Enumerable.Repeat(item.W, points.Count).ToList();
+                _strokes.Add(new Stroke
+                {
+                    Points = points,
+                    Widths = widths,
+                    Brush = new SolidColorBrush(Color.FromUInt32(item.C)),
+                    Width = item.W
+                });
+            }
+            InvalidateVisual();
+            Log.Info($"超级恢复：恢复 {_strokes.Count} 笔板书");
+            return _strokes.Count > 0;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("恢复板书快照失败", ex);
+            return false;
+        }
+    }
+
+    private sealed class StrokeDto
+    {
+        public uint C { get; set; }
+        public double W { get; set; }
+        public double[] P { get; set; } = Array.Empty<double>();
+        public double[] S { get; set; } = Array.Empty<double>();
+    }
 
     private void PushHistory()
     {

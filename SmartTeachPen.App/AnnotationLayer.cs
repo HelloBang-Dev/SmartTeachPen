@@ -95,6 +95,13 @@ public sealed class AnnotationLayer : Window
 
     public int StrokeCount => _ink.StrokeCount;
 
+    /// <summary>超级恢复：存 / 取上一次板书。</summary>
+    public void SaveSession() => _ink.SaveSession();
+
+    public bool RestoreSession() => _ink.RestoreSession();
+
+    public bool HasRestore => _ink.HasRestore;
+
     public bool ClickThrough => _clickThrough;
 
     public IntPtr Handle => TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
