@@ -37,6 +37,7 @@
     <None Update="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />
     <AvaloniaResource Include="Assets\logo.png" />
     <AvaloniaResource Include="Assets\AppLogo.ico" />
+    <AvaloniaResource Include="Assets\update_mascot.png" />
   </ItemGroup>
 
 </Project>

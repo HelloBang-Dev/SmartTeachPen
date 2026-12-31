@@ -11,6 +11,14 @@ public static class Ui
     public static readonly FontFamily GlyphFont = new("Segoe Fluent Icons,Segoe MDL2 Assets,Microsoft YaHei UI");
     public static readonly FontFamily TextFont = new("Microsoft YaHei UI,Microsoft YaHei,Segoe UI");
 
+    /// <summary>
+    /// 判断这次按下算不算「按下了」：鼠标看左键，触摸和笔一律算按下。
+    /// 大屏上手指/触控笔按下时 IsLeftButtonPressed 是 false，只判左键会导致整屏点不动。
+    /// </summary>
+    public static bool IsPress(PointerPressedEventArgs e, Visual v) =>
+        e.Pointer.Type is PointerType.Touch or PointerType.Pen ||
+        e.GetCurrentPoint(v).Properties.IsLeftButtonPressed;
+
     public static TextBlock Glyph(string glyph, double size, IBrush brush, string? tip = null)
     {
         var tb = new TextBlock
@@ -88,7 +96,7 @@ public static class Ui
 
             PointerEntered += (_, _) => { if (!_active) Background = StpTheme.Brush(palette.SurfaceHover); };
             PointerExited += (_, _) => { if (!_active) Background = Brushes.Transparent; if (_pressed) _pressed = false; };
-            PointerPressed += (_, e) => { _pressed = e.GetCurrentPoint(this).Properties.IsLeftButtonPressed; };
+            PointerPressed += (_, e) => { _pressed = IsPress(e, this); if (_pressed && !_active) Background = StpTheme.Brush(palette.SurfaceHover); };
             PointerReleased += (_, _) =>
             {
                 if (!_pressed) return;

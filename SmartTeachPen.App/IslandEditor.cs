@@ -101,17 +101,22 @@ public sealed class IslandEditor : Window
 
         var close = new Border
         {
-            Width = 30,
-            Height = 30,
-            CornerRadius = new CornerRadius(8),
-            Margin = new Thickness(0, 0, 10, 0),
+            Width = 42,
+            Height = 38,
+            CornerRadius = new CornerRadius(9),
+            Margin = new Thickness(0, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center,
             Background = Brushes.Transparent,
             Cursor = new Cursor(StandardCursorType.Hand),
-            Child = Ui.Glyph("\uE711", 11, StpTheme.Brush(Muted), "关闭（不保存）")
+            Child = Ui.Glyph("\uE711", 14, StpTheme.Brush(Muted), "关闭（不保存）")
         };
         close.PointerEntered += (_, _) => close.Background = StpTheme.Brush(P.SurfaceHover);
         close.PointerExited += (_, _) => close.Background = Brushes.Transparent;
+        close.PointerPressed += (_, e) =>
+        {
+            if (!Ui.IsPress(e, close)) return;
+            close.Background = StpTheme.Brush(P.SurfaceHover);
+        };
         close.PointerReleased += async (_, _) =>
         {
             if (_dirty)
@@ -127,7 +132,7 @@ public sealed class IslandEditor : Window
 
         header.PointerPressed += (_, e) =>
         {
-            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e);
+            if (Ui.IsPress(e, this)) BeginMoveDrag(e);
         };
         root.Children.Add(header);
 
@@ -273,7 +278,7 @@ public sealed class IslandEditor : Window
 
         tile.PointerPressed += (_, e) =>
         {
-            if (!e.GetCurrentPoint(tile).Properties.IsLeftButtonPressed) return;
+            if (!Ui.IsPress(e, tile)) return;
             if (_hidden.Contains(def.Id))
             {
                 _hidden.Remove(def.Id);
@@ -418,7 +423,7 @@ public sealed class IslandEditor : Window
 
         row.PointerPressed += (_, e) =>
         {
-            if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
+            if (!Ui.IsPress(e, row)) return;
             _selected = def.Id;
             _dragRow = row;
             _dragId = def.Id;

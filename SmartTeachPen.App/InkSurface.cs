@@ -105,7 +105,7 @@ public sealed class InkSurface : Control
     private void OnPressed(object? sender, PointerPressedEventArgs e)
     {
         var pt = e.GetCurrentPoint(this);
-        if (!pt.Properties.IsLeftButtonPressed) return;
+        if (!Ui.IsPress(e, this)) return;
 
         Focus();
         if (Ruler is not null && Ruler.HitBody(e.GetPosition(this)))

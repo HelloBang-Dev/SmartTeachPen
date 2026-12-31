@@ -2,8 +2,11 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.GestureRecognizers;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using SmartTeachPen.Sdk;
 using System.Text.Json.Nodes;
@@ -18,6 +21,11 @@ public sealed class SettingsWindow : Window
     private readonly ScrollViewer _navScroll = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     private readonly List<Control> _navRows = new();
     private readonly ContentControl _body = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ScrollViewer _bodyScroll = new()
+    {
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    };
     private readonly List<(string Section, string Id, string Title, string Glyph, Func<Control> Page)> _pages = new();
     private int _selected;
     private Grid? _rootGrid;
@@ -41,6 +49,7 @@ public sealed class SettingsWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
         BuildPages();
+        _navScroll.GestureRecognizers.Add(new ScrollGestureRecognizer { CanHorizontallyScroll = false, CanVerticallyScroll = true });
         if (!string.IsNullOrWhiteSpace(startPage))
         {
             var index = _pages.FindIndex(p =>
@@ -105,6 +114,7 @@ public sealed class SettingsWindow : Window
         var navKeep = _navScroll.Offset.Y;
         Detach(_nav);
         Detach(_navScroll); // 导航壳子要复用，得先从上一轮的边框上摘下来，否则会报 already has a parent
+        Detach(_bodyScroll);
         Detach(_body);
 
         var title = new Grid
@@ -138,10 +148,10 @@ public sealed class SettingsWindow : Window
             Child = Ui.Label($"v{App.Version}", 11, StpTheme.Brush(P.Accent))
         });
 
-        var close = new Ui.CapButton("\uE711", "关闭", Close, 0.78, P);
-        close.Width = 34;
-        close.Height = 34;
-        close.Margin = new Thickness(0, 0, 10, 0);
+        var close = new Ui.CapButton("\uE711", "关闭", Close, 0.9, P);
+        close.Width = 42;
+        close.Height = 40;
+        close.Margin = new Thickness(0, 0, 8, 0);
         close.HorizontalAlignment = HorizontalAlignment.Right;
 
         title.Children.Add(brand);
@@ -150,7 +160,7 @@ public sealed class SettingsWindow : Window
         Grid.SetColumn(close, 2);
         title.PointerPressed += (_, e) =>
         {
-            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e);
+            if (Ui.IsPress(e, this)) BeginMoveDrag(e);
         };
 
         // 左侧导航：分组标题 + 页项，跟 CI 一样按组竖排
@@ -216,11 +226,16 @@ public sealed class SettingsWindow : Window
         _body.Content = _selected < _pages.Count ? _pages[_selected].Page() : null;
         var bodyHost = new Border { Padding = new Thickness(26, 10, 26, 18), Child = _body };
 
+        // 内容区要能滑：鼠标滚轮之外，手指/触控笔拖拽也要能滚（大屏上没人用滚轮）
+        if (_bodyScroll.GestureRecognizers.Count == 0)
+            _bodyScroll.GestureRecognizers.Add(new ScrollGestureRecognizer { CanHorizontallyScroll = false, CanVerticallyScroll = true });
+        _bodyScroll.Content = bodyHost;
+
         var bodyGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("206,*") };
         bodyGrid.Children.Add(navHost);
         Grid.SetColumn(navHost, 0);
-        bodyGrid.Children.Add(bodyHost);
-        Grid.SetColumn(bodyHost, 1);
+        bodyGrid.Children.Add(_bodyScroll);
+        Grid.SetColumn(_bodyScroll, 1);
 
         _rootGrid = new Grid { RowDefinitions = new RowDefinitions("46,*") };
         _rootGrid.Children.Add(title);
@@ -258,6 +273,8 @@ public sealed class SettingsWindow : Window
             }
 
             _navScroll.Offset = new Vector(0, Math.Clamp(offset, 0, max));
+            // 换页后内容区回到顶部
+            _bodyScroll.Offset = new Vector(0, 0);
         }, Avalonia.Threading.DispatcherPriority.Loaded);
     }
 
@@ -1490,37 +1507,200 @@ public sealed class SettingsWindow : Window
 
     private Control PageUpdate()
     {
-        var panel = Page("更新", "检查 GitHub 上最新的 release，和本地版本比。");
-        var result = Ui.Label("还没检查。", 12, StpTheme.Brush(P.TextMuted));
+        var panel = new StackPanel { Spacing = 0, Margin = new Thickness(0, 0, 0, 12) };
+        panel.Children.Add(Ui.Label("更新", 24, StpTheme.Brush(P.Text), FontWeight.Bold));
+        panel.Children.Add(new Border { Height = 16 });
 
-        panel.Children.Add(Row("当前版本", $"v{App.Version} · Avalonia 重写线", Ui.Label("", 1, Brushes.Transparent)));
+        var arrow = new Border
+        {
+            Width = 46,
+            Height = 46,
+            CornerRadius = new CornerRadius(11),
+            BorderThickness = new Thickness(1.6),
+            BorderBrush = StpTheme.Brush(P.Text),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = Ui.Glyph("\uE74A", 22, StpTheme.Brush(P.Text))
+        };
 
-        panel.Children.Add(Row("检查更新", "点一下就去 GitHub 拉最新 tag。",
-            new StackPanel
+        var head = Ui.Label("您已更新到最新版本。", 17, StpTheme.Brush(P.Text), FontWeight.SemiBold);
+        var sub = Ui.Label(LastCheckText(), 12, StpTheme.Brush(P.TextMuted));
+        var headCol = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { head, sub } };
+
+        var statusRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        statusRow.Children.Add(arrow);
+        statusRow.Children.Add(headCol);
+        Grid.SetColumn(headCol, 1);
+        headCol.Margin = new Thickness(14, 0, 0, 0);
+        panel.Children.Add(statusRow);
+
+        panel.Children.Add(new Border { Height = 18 });
+        Func<Task>? checkAction = null;
+        var checkBtn = PrimaryButton("检查更新", () => { if (checkAction is not null) _ = checkAction(); });
+        panel.Children.Add(checkBtn);
+
+        panel.Children.Add(new Border { Height = 1, Background = StpTheme.Brush(P.Border), Margin = new Thickness(0, 22, 0, 0) });
+
+        var logText = Ui.Label("更新日志", 13, StpTheme.Brush(P.Text), FontWeight.SemiBold);
+        var logLine = new Border { Height = 2, Background = StpTheme.Brush(P.Accent), Margin = new Thickness(0, 7, 0, 0) };
+        var logTab = new StackPanel { Spacing = 0, Cursor = new Cursor(StandardCursorType.Hand), Children = { logText, logLine } };
+
+        var setText = Ui.Label("更新设置", 13, StpTheme.Brush(P.TextMuted), FontWeight.SemiBold);
+        var setLine = new Border { Height = 2, Background = Brushes.Transparent, Margin = new Thickness(0, 7, 0, 0) };
+        var setTab = new StackPanel { Spacing = 0, Cursor = new Cursor(StandardCursorType.Hand), Children = { setText, setLine } };
+
+        var tabRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 26,
+            Margin = new Thickness(0, 14, 0, 14),
+            Children = { logTab, setTab }
+        };
+        panel.Children.Add(tabRow);
+
+        var host = new StackPanel { Spacing = 0 };
+        panel.Children.Add(host);
+
+        var state = _cfg.LastUpdateCheck;
+        var showingLog = true;
+        var busy = false;
+
+        void RenderLog()
+        {
+            var (line, tip, action, actionText) = state switch
             {
-                Spacing = 6,
-                Children =
+                var s when s.StartsWith("new:", StringComparison.Ordinal) =>
+                    ($"有新版本 v{s[4..]} 可用。", "发现新版本啦，快去下载吧✧",
+                        (Action)(() => OpenUrl(ReleasesUrl)), "去下载"),
+                var s when s.StartsWith("error:", StringComparison.Ordinal) =>
+                    ("检查更新失败。", "网络好像不太听话，再试一次？",
+                        (Action)(() => _ = CheckNow()), "重试"),
+                var s when s.StartsWith("none", StringComparison.Ordinal) =>
+                    ("您已更新到最新版本。", "已经是最新版啦，真棒，夸夸你哦✧",
+                        (Action)(() => OpenUrl(ChangelogUrl)), "查看更新日志"),
+                _ => ("还没检查过更新。", "点一下「检查更新」，看看有没有新版～",
+                        (Action)(() => _ = CheckNow()), "检查更新")
+            };
+
+            head.Text = line;
+            sub.Text = LastCheckText();
+
+            var wrap = new StackPanel
+            {
+                Spacing = 10,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 26, 0, 24)
+            };
+            wrap.Children.Add(new Image
+            {
+                Source = Mascot,
+                Width = 84,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            wrap.Children.Add(new TextBlock
+            {
+                Text = tip,
+                FontFamily = Ui.TextFont,
+                FontSize = 12.5,
+                Foreground = StpTheme.Brush(P.Text),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextAlignment = TextAlignment.Center
+            });
+            var btn = GhostButton(actionText, action);
+            btn.HorizontalAlignment = HorizontalAlignment.Center;
+            wrap.Children.Add(btn);
+
+            if (state.StartsWith("error:", StringComparison.Ordinal))
+                wrap.Children.Add(new TextBlock
                 {
-                    result,
-                    TextButton("检查", async () =>
-                    {
-                        result.Text = "检查中…";
-                        var r = await UpdateCheck.CheckAsync();
-                        if (r.Error is not null) { result.Text = "检查失败：" + r.Error; return; }
-                        result.Text = r.HasNew ? $"有新版 v{r.Latest}，去 GitHub 下载" : "已经是最新";
-                        if (r.HasNew && !string.IsNullOrEmpty(r.Url)) OpenUrl(r.Url);
-                    })
-                }
-            }));
+                    Text = state[6..],
+                    FontFamily = Ui.TextFont,
+                    FontSize = 11,
+                    Foreground = StpTheme.Brush(P.TextMuted),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    TextAlignment = TextAlignment.Center,
+                    MaxWidth = 460,
+                    TextWrapping = TextWrapping.Wrap
+                });
 
-        panel.Children.Add(Row("开机时自动检查", "启动后静默查一次，有新版只弹一行提示。",
-            Toggle(_cfg.CheckUpdateOnStart, on => { _cfg.CheckUpdateOnStart = on; _cfg.Save(); })));
+            host.Children.Clear();
+            host.Children.Add(wrap);
+        }
 
-        panel.Children.Add(Row("发布页", "https://github.com/HelloBang-Dev/SmartTeachPen/releases",
-            TextButton("打开", () => OpenUrl("https://github.com/HelloBang-Dev/SmartTeachPen/releases"))));
+        void RenderSettings()
+        {
+            var stack = new StackPanel { Spacing = 10, Margin = new Thickness(0, 4, 0, 0) };
+            stack.Children.Add(Row("开机时自动检查更新", "启动后静默查一次，有新版本只弹一行提示。",
+                Toggle(_cfg.CheckUpdateOnStart, on => { _cfg.CheckUpdateOnStart = on; _cfg.Save(); })));
+            stack.Children.Add(Row("当前版本", $"v{App.Version}", LinkButton("打开", ReleasesUrl)));
+            host.Children.Clear();
+            host.Children.Add(stack);
+        }
 
+        void Pick(bool log)
+        {
+            showingLog = log;
+            logText.Foreground = StpTheme.Brush(log ? P.Text : P.TextMuted);
+            logLine.Background = log ? StpTheme.Brush(P.Accent) : Brushes.Transparent;
+            setText.Foreground = StpTheme.Brush(log ? P.TextMuted : P.Text);
+            setLine.Background = log ? Brushes.Transparent : StpTheme.Brush(P.Accent);
+            if (log) RenderLog(); else RenderSettings();
+        }
+
+        logTab.PointerReleased += (_, _) => Pick(true);
+        setTab.PointerReleased += (_, _) => Pick(false);
+
+        async Task CheckNow()
+        {
+            if (busy) return;
+            busy = true;
+            head.Text = "正在检查更新…";
+            sub.Text = LastCheckText();
+            var r = await UpdateCheck.CheckAsync();
+            busy = false;
+
+            state = r.Error is not null ? "error:" + r.Error
+                : r.HasNew ? "new:" + r.Latest
+                : "none";
+            _cfg.LastUpdateCheck = state;
+            _cfg.LastUpdateTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            _cfg.Save();
+            Pick(showingLog);
+        }
+
+        checkAction = CheckNow;
+        Pick(true);
         return panel;
     }
+
+    private const string ReleasesUrl = "https://github.com/HelloBang-Dev/SmartTeachPen/releases";
+    private const string ChangelogUrl = ReleasesUrl;
+
+    private static Bitmap? _mascot;
+
+    private static Bitmap? Mascot
+    {
+        get
+        {
+            if (_mascot is not null) return _mascot;
+            try
+            {
+                using var stream = AssetLoader.Open(new Uri("avares://SmartTeachPen/Assets/update_mascot.png"));
+                _mascot = new Bitmap(stream);
+            }
+            catch (Exception ex) { Log.Error("读取更新页吉祥物失败", ex); }
+            return _mascot;
+        }
+    }
+
+    private string LastCheckText()
+    {
+        var t = _cfg.LastUpdateTime;
+        var when = string.IsNullOrWhiteSpace(t) ? "—"
+            : DateTime.TryParse(t, out var dt) ? dt.ToString("yyyy/MM/dd HH:mm:ss") : "—";
+        return "上次检查更新时间：" + when;
+    }
+
 
 
     // ---------------- 小零件 ----------------
@@ -1529,7 +1709,6 @@ public sealed class SettingsWindow : Window
     {
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(Ui.Label(title, 20, StpTheme.Brush(P.Text), FontWeight.SemiBold));
-        panel.Children.Add(Ui.Label(subtitle, 12, StpTheme.Brush(P.TextMuted)));
         return panel;
     }
 
@@ -1626,6 +1805,45 @@ public sealed class SettingsWindow : Window
             Cursor = new Cursor(StandardCursorType.Hand),
             Child = Ui.Label(text, 12, StpTheme.Brush(P.Accent), FontWeight.SemiBold)
         };
+        border.PointerReleased += (_, _) => click();
+        return border;
+    }
+
+    /// <summary>实心主按钮：小圆角、强调色底、白字。</summary>
+    private Control PrimaryButton(string text, Action click)
+    {
+        var bg = StpTheme.Brush(P.Accent);
+        var hover = StpTheme.Brush(StpTheme.WithAlpha(P.Accent, 0xC0));
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Background = bg,
+            Padding = new Thickness(16, 8),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = Ui.Label(text, 12.5, Brushes.White, FontWeight.SemiBold)
+        };
+        border.PointerEntered += (_, _) => border.Background = hover;
+        border.PointerExited += (_, _) => border.Background = bg;
+        border.PointerReleased += (_, _) => click();
+        return border;
+    }
+
+    /// <summary>浅底次要按钮。</summary>
+    private Control GhostButton(string text, Action click)
+    {
+        var bg = StpTheme.Brush(P.SurfaceAlt);
+        var hover = StpTheme.Brush(P.SurfaceHover);
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Background = bg,
+            Padding = new Thickness(14, 7),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = Ui.Label(text, 12, StpTheme.Brush(P.Text))
+        };
+        border.PointerEntered += (_, _) => border.Background = hover;
+        border.PointerExited += (_, _) => border.Background = bg;
         border.PointerReleased += (_, _) => click();
         return border;
     }

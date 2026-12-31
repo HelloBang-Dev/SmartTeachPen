@@ -23,6 +23,8 @@ public sealed class MainWindow : Window
     private ToolPopupWindow? _tools;
     private RollCallWindow? _roll;
     private FreezeLayer? _freeze;
+    private bool _presenting;
+    private DispatcherTimer? _watch;
 
     private Palette P => StpTheme.Current;
     private double S(double v) => v * _cfg.Scale;
@@ -72,7 +74,56 @@ public sealed class MainWindow : Window
         };
 
         Build();
-        Opened += (_, _) => PlaceCapsule();
+        Opened += (_, _) =>
+        {
+            PlaceCapsule();
+            // 1.6 秒巡一次：① 把主栏重新顶到最上面（课件、放映器老爱抢）；② 判断是不是在放映，放映就切底栏
+            _watch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.6) };
+            _watch.Tick += (_, _) => Watch();
+            _watch.Start();
+        };
+        Closed += (_, _) => _watch?.Stop();
+    }
+
+    /// <summary>巡一次：保置顶 + 放映检测。</summary>
+    private void Watch()
+    {
+        if (!IsVisible) return;
+        var handle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (handle != IntPtr.Zero && _settings is not { IsVisible: true })
+            NativeMethods.BringToTop(handle);
+
+        var cls = NativeMethods.ForegroundClass();
+        var presenting = cls is "screenClass" or "PPFrame" or "wpp" ||
+                         cls.Contains("screenClass", StringComparison.OrdinalIgnoreCase);
+        if (presenting != _presenting) SetPresenting(presenting);
+    }
+
+    /// <summary>PPT / WPS 放映时：胶囊从右侧竖条切成屏幕底部的横条。</summary>
+    private void SetPresenting(bool on)
+    {
+        _presenting = on;
+        Width = on ? double.NaN : S(92);
+        SizeToContent = on ? SizeToContent.WidthAndHeight : SizeToContent.Height;
+        Build();
+        if (on)
+            Dispatcher.UIThread.Post(PlaceBottomBar, DispatcherPriority.Loaded);
+        else
+            Dispatcher.UIThread.Post(PlaceCapsule, DispatcherPriority.Loaded);
+        Log.Info(on ? "检测到放映，主栏切到底栏模式" : "放映结束，主栏回到右侧竖条");
+    }
+
+    /// <summary>底栏：贴屏幕下沿居中，留一条不挡字幕的边距。</summary>
+    private void PlaceBottomBar()
+    {
+        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        if (screen is null) return;
+        var wa = screen.WorkingArea;
+        var widthPx = (int)(Bounds.Width * screen.Scaling);
+        var heightPx = (int)(Bounds.Height * screen.Scaling);
+        var x = wa.X + (wa.Width - widthPx) / 2;
+        var y = wa.Y + wa.Height - heightPx - (int)(14 * screen.Scaling);
+        Position = new PixelPoint(x, y);
     }
 
     /// <summary>天气数据到位（读缓存 / 刷新）后把顶上那颗温度牌换掉。</summary>
@@ -117,8 +168,14 @@ public sealed class MainWindow : Window
 
     private void Build()
     {
-        var stack = new StackPanel { Spacing = S(8), Margin = new Thickness(S(5), S(6), S(5), S(4)) };
-        stack.Children.Add(new Border { Height = S(2), Background = Brushes.Transparent });
+        var stack = new StackPanel
+        {
+            Spacing = _presenting ? S(6) : S(8),
+            Orientation = _presenting ? Orientation.Horizontal : Orientation.Vertical,
+            Margin = new Thickness(S(5), S(6), S(5), S(4)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (!_presenting) stack.Children.Add(new Border { Height = S(2), Background = Brushes.Transparent });
 
         // 主栏组件：顺序与显隐由「编辑主界面」（组件库 + 组件 + 预览）决定
         foreach (var id in CapsuleCatalog.Order(_cfg))
@@ -163,9 +220,10 @@ public sealed class MainWindow : Window
         var hitArea = new Border { Background = Brushes.Transparent };
         hitArea.PointerPressed += (_, e) =>
         {
-            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+            if (!Ui.IsPress(e, this)) return;
             _pressPos = Position;
-            BeginMoveDrag(e);
+            // 只有鼠标/笔才拖窗口；手指点空白处是「展开 / 收起」，不然大屏上会一碰就漂走
+            if (e.Pointer.Type != PointerType.Touch) BeginMoveDrag(e);
         };
         hitArea.PointerReleased += (_, _) =>
         {
@@ -200,13 +258,14 @@ public sealed class MainWindow : Window
     /// <summary>胶囊最底下那颗品牌圆牌：logo + 点一下进设置。</summary>
     private Control LogoBadge()
     {
+        var size = S(_presenting ? 44 : 64);
         var badge = new Border
         {
-            Width = S(64),
-            Height = S(64),
-            CornerRadius = new CornerRadius(S(32)),
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(size / 2),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, S(6), 0, S(3)),
+            Margin = new Thickness(0, S(_presenting ? 4 : 6), 0, S(_presenting ? 4 : 3)),
             Background = StpTheme.Brush(P.Dark ? Color.Parse("#FF232329") : Color.Parse("#FFFFFFFF")),
             BorderBrush = StpTheme.Brush(P.Border),
             BorderThickness = new Thickness(1),
@@ -214,8 +273,8 @@ public sealed class MainWindow : Window
             Child = new Image
             {
                 Source = AppIcons.Mark,
-                Width = S(32),
-                Height = S(32),
+                Width = S(_presenting ? 22 : 32),
+                Height = S(_presenting ? 22 : 32),
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
@@ -261,9 +320,17 @@ public sealed class MainWindow : Window
             hovered = false;
             if (!active) border.Background = Brushes.Transparent;
         };
+        // 触摸/笔没有悬停过程，按下就算进去了，否则橡皮、工具这些矢量图标在触屏上点不动
+        border.PointerPressed += (_, e) =>
+        {
+            if (!Ui.IsPress(e, border)) return;
+            hovered = true;
+            if (!active) border.Background = StpTheme.Brush(P.SurfaceHover);
+        };
         border.PointerReleased += (_, _) =>
         {
             if (hovered) click();
+            hovered = false;
         };
         return border;
     }

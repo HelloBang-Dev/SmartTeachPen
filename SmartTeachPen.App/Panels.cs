@@ -87,7 +87,7 @@ public sealed class ToolPopupWindow : Window
     }
 }
 
-/// <summary>检查更新：读 GitHub 最新 release 的 tag，跟本地版本比。</summary>
+/// <summary>检查更新：读 GitHub 最新的 release（含预发布），跟本地版本比。</summary>
 public static class UpdateCheck
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
@@ -98,24 +98,64 @@ public static class UpdateCheck
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{repo}/releases/latest");
+            // 用列表接口而不是 /releases/latest：latest 会跳过预发布，STP 现在发的都是 pre-release，会一直 404
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{repo}/releases?per_page=5");
             req.Headers.Add("User-Agent", "SmartTeachPen");
             req.Headers.Add("Accept", "application/vnd.github+json");
             using var res = await Http.SendAsync(req);
             if (!res.IsSuccessStatusCode)
+            {
+                // 仓库一个 release 都没有：退回读 tag 列表，别把「没发 release」当成检查失败
+                if (res.StatusCode == System.Net.HttpStatusCode.NotFound) return await FromTags(repo);
                 return new Result(false, App.Version, "", $"GitHub 返回 {(int)res.StatusCode}");
+            }
 
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-            var tag = doc.RootElement.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
-            var url = doc.RootElement.TryGetProperty("html_url", out var u) ? u.GetString() ?? "" : "";
-            var latest = tag.TrimStart('v', 'V');
-            return new Result(Compare(latest, App.Version) > 0, latest, url, null);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
+                return await FromTags(repo);
+
+            var best = "";
+            var bestUrl = "";
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                var tag = item.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
+                var v = tag.TrimStart('v', 'V');
+                if (string.IsNullOrWhiteSpace(v)) continue;
+                if (best.Length == 0 || Compare(v, best) > 0)
+                {
+                    best = v;
+                    bestUrl = item.TryGetProperty("html_url", out var u) ? u.GetString() ?? "" : "";
+                }
+            }
+
+            if (best.Length == 0) return await FromTags(repo);
+            return new Result(Compare(best, App.Version) > 0, best, bestUrl, null);
         }
         catch (Exception ex)
         {
             Log.Error("检查更新失败", ex);
             return new Result(false, App.Version, "", ex.Message);
         }
+    }
+
+    /// <summary>没有 release 时用最新 tag 当版本号。</summary>
+    private static async Task<Result> FromTags(string repo)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{repo}/tags?per_page=1");
+        req.Headers.Add("User-Agent", "SmartTeachPen");
+        req.Headers.Add("Accept", "application/vnd.github+json");
+        using var res = await Http.SendAsync(req);
+        if (!res.IsSuccessStatusCode)
+            return new Result(false, App.Version, "", $"GitHub 返回 {(int)res.StatusCode}");
+
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
+            return new Result(false, App.Version, "", null);
+
+        var tag = doc.RootElement[0].TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+        var latest = tag.TrimStart('v', 'V');
+        if (string.IsNullOrWhiteSpace(latest)) return new Result(false, App.Version, "", null);
+        return new Result(Compare(latest, App.Version) > 0, latest, $"https://github.com/{repo}/releases", null);
     }
 
     private static int Compare(string a, string b)

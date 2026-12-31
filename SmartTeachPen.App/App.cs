@@ -102,6 +102,10 @@ public sealed class App : Application
 
             Tray = new TrayHost(Capsule);
 
+            // 「开机时自动检查更新」：启动 6 秒后静默查一次，结果和时间写回配置（更新页就看这份）
+            if (Settings.CheckUpdateOnStart)
+                DispatcherTimer.RunOnce(() => _ = SilentUpdateCheck(), TimeSpan.FromSeconds(6));
+
             if (Settings.WeatherEnabled)
             {
                 _ = WeatherService.RefreshAsync(Settings.WeatherCity);
@@ -158,6 +162,19 @@ public sealed class App : Application
     }
 
     public static string Version => "1.1.0";
+
+    /// <summary>开机静默检查更新：结果写回配置，有新版本只在主栏弹一行提示。</summary>
+    private static async Task SilentUpdateCheck()
+    {
+        var r = await UpdateCheck.CheckAsync();
+        Settings.LastUpdateCheck = r.Error is not null ? "error:" + r.Error
+            : r.HasNew ? "new:" + r.Latest
+            : "none";
+        Settings.LastUpdateTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        Settings.Save();
+        if (r.Error is null && r.HasNew)
+            Capsule?.ShowToast($"有新版本 v{r.Latest}，设置 → 更新 里可查看");
+    }
 
     /// <summary>调试用：--page 后面跟页面 id 或页标题，返回要直接打开的设置页。</summary>
     private static string? StartupPageId()

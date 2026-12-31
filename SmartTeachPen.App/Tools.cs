@@ -451,7 +451,7 @@ public sealed class SnipLayer : Window
 
         PointerPressed += (_, e) =>
         {
-            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+            if (!Ui.IsPress(e, this)) return;
             _start = e.GetPosition(this);
             _dragging = true;
             _rect.IsVisible = true;

@@ -52,6 +52,10 @@ public sealed class AppSettings
     // ---- 存储与更新 ----
     public string ScreenshotDir { get; set; } = "";
     public bool CheckUpdateOnStart { get; set; } = false;
+    /// <summary>上次检查更新的结果：new:x.y.z / none / error:原因，空 = 还没查过。</summary>
+    public string LastUpdateCheck { get; set; } = "";
+    /// <summary>上次检查更新的时间（yyyy-MM-dd HH:mm:ss）。</summary>
+    public string LastUpdateTime { get; set; } = "";
     public string ThemePackPath { get; set; } = "";
 
     // ---- 首次启动 ----

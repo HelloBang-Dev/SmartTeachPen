@@ -33,6 +33,7 @@ public sealed class RollCallWindow : Window
         Width = 620;
         Height = 640;
         CanResize = false;
+        Topmost = true;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
         LoadNames();
@@ -58,10 +59,22 @@ public sealed class RollCallWindow : Window
                 Ui.Label("空格也能抽；默认只念姓名，前后文在这里改。", 11.5, StpTheme.Brush(P.TextMuted))
             }
         });
-        var close = new Button { Content = "关闭", Padding = new Thickness(12, 4) };
-        close.Click += (_, _) => Close();
+        var close = new Border
+        {
+            Width = 42,
+            Height = 38,
+            CornerRadius = new CornerRadius(9),
+            Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = Ui.Glyph("\uE711", 14, StpTheme.Brush(P.TextMuted), "关闭")
+        };
+        close.PointerEntered += (_, _) => close.Background = StpTheme.Brush(P.SurfaceHover);
+        close.PointerExited += (_, _) => close.Background = Brushes.Transparent;
+        close.PointerPressed += (_, e) => { if (Ui.IsPress(e, close)) close.Background = StpTheme.Brush(P.SurfaceHover); };
+        close.PointerReleased += (_, _) => Close();
         header.Children.Add(close);
         Grid.SetColumn(close, 1);
+        header.PointerPressed += (_, e) => { if (Ui.IsPress(e, header)) BeginMoveDrag(e); };
         root.Children.Add(header);
 
         _name.Text = "准备";
