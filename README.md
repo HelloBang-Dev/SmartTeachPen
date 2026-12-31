@@ -1,4 +1,4 @@
-# SmartTeachPen（Avalonia 重写线）
+# SmartTeachPen（Avalonia 重写版）
 
 面向课堂大屏的 Windows 悬浮批注与课堂联动工具。这一版是**底层重写**：不再在 WPF 老代码上打补丁，
 主程序和插件全部用 **Avalonia 12 + .NET 10** 重写，用 **Visual Studio 2026** 开发，功能和交互对齐 inkeys，代码自研。
@@ -56,10 +56,10 @@ VS2026 打开 `F:\SmartTeachPen\SmartTeachPen.slnx`；插件工程单独打开�
 | `config\app.json` | 配置 |
 | `logs\app-yyyyMMdd.log` | 日志 |
 
-## 现在能用的（阶段 1）
+## 现在已经开发好的
 
-- **悬浮主栏**：竖式胶囊、按住拖动、单击收展、位置自动夹回可视区、缩放 0.8–1.3、深浅色 + 6 套强调色
-- **批注层**：全屏透明、笔迹自绘（不靠 Shape 堆节点）、橡皮整笔命中删除、撤销、清屏留快照可撤销、Esc 退出
+- **悬浮主栏**：竖式胶囊、按住拖动、单击收展、位置自动夹回可视区、缩放、深浅色、强调色
+- **批注层**：全屏透明、笔迹自绘、橡皮整笔命中删除（手掌擦在后续推出）、撤销、清屏留快照可撤销、Esc 退出
 - **托盘**：显示/隐藏主栏、主题（浅/深）、设置、重启、退出；功能入口一律不进托盘
 - **设置窗**：自绘标题栏 + 分组导航（基本 / 外观 / 插件 / 主题 / 关于 / 迁移进度），插件可往导航里加页
 - **插件系统**：独立 `AssemblyLoadContext` 加载、Avalonia 与契约由宿主共享、manifest 校验接口版本
@@ -84,9 +84,9 @@ public interface IStpOverlayPlugin     // 往屏幕上加自己画的一块（�
 
 ## 为什么换成 Avalonia
 
-1. **CI 插件能真接上。** ClassIsland 2.x 本身就是 Avalonia 应用，插件交出来的 UI 就是 Avalonia 控件；
+1. **CI 插件能更好适配。** ClassIsland 2.x 本身就是 Avalonia 应用，插件交出来的 UI 就是 Avalonia 控件；
    宿主也是 Avalonia，就能把 CI 插件的设置页直接嵌进我们的设置窗，不用再开 WPF 桥窗口、不用把 CI 再跑一遍。
-2. **一套 UI 两端可跑。** 以后要 Linux / 国产化终端，不用重写界面层。
+2. **一套 UI 两端可跑。** 以后要 Linux、MacOS，不用重写界面层。
 3. **自绘场景可控。** 批注、看板这类自绘多的场景，Avalonia 的合成渲染比 WPF 的保留式渲染更好压帧率。
 
 ## 阶段计划
