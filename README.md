@@ -38,16 +38,6 @@ SmartTeachPen 是一款适用于班级大屏的屏幕批注工具，可帮助教
 - 所有设置项即时生效
 - 支持 Windows 教学大屏与触控设备
 
-## 截图预览
-
-> 将截图放入 `Assets/Screenshots/` 目录后，取消下面的注释即可。
-
-<!--
-<p align="center">
-  <img src="Assets/Screenshots/main.png" width="80%" alt="主界面">
-</p>
--->
-
 ## 快速开始
 
 ### 系统要求
