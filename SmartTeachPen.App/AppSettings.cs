@@ -1,0 +1,111 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SmartTeachPen.App;
+
+public sealed class AppSettings
+{
+    // ---- 外观 ----
+    public bool Dark { get; set; }
+    public string Accent { get; set; } = "#4C8DFF";
+    /// <summary>主栏缩放，0.8–1.3。</summary>
+    public double Scale { get; set; } = 1.0;
+
+    // ---- 主栏 ----
+    public bool Expanded { get; set; }
+    public int CapsuleX { get; set; } = -1;
+    public int CapsuleY { get; set; } = -1;
+    /// <summary>主栏组件顺序（「编辑主界面」里排的），空 = 用默认顺序。</summary>
+    public List<string> CapsuleOrder { get; set; } = new();
+    /// <summary>主栏里隐藏掉的组件 id，默认全部显示。</summary>
+    public List<string> CapsuleHidden { get; set; } = new();
+
+    // ---- 行为 ----
+    public bool AutoStart { get; set; }
+    public bool TrayHintShown { get; set; }
+    public double PenWidth { get; set; } = 3.2;
+    public string PenColor { get; set; } = "#FFFF3B30";
+    public bool Pressure { get; set; } = true;
+    public double EraserRadius { get; set; } = 26;
+    public bool PenSmooth { get; set; } = true;
+    /// <summary>尺规：off / line（直尺）/ protractor（量角器）。</summary>
+    public string RulerMode { get; set; } = "off";
+    /// <summary>尺规与笔迹吸附的判定距离（像素）。</summary>
+    public double RulerSnap { get; set; } = 14;
+
+    // ---- 课堂 ----
+    public bool RollCallNoRepeat { get; set; } = true;
+    public string RollCallListPath { get; set; } = "";
+    public bool TtsEnabled { get; set; } = true;
+    /// <summary>sapi：系统语音；edge：Edge 在线语音（需要网络）。</summary>
+    public string TtsEngine { get; set; } = "edge";
+    public string TtsVoice { get; set; } = "";
+    public string TtsPrefix { get; set; } = "请";
+    public string TtsSuffix { get; set; } = "同学回答";
+    public double TtsRate { get; set; } = 0;
+
+    // ---- 天气 ----
+    public bool WeatherEnabled { get; set; } = true;
+    public string WeatherCity { get; set; } = "铜仁";
+    public int WeatherRefreshMinutes { get; set; } = 30;
+
+    // ---- 存储与更新 ----
+    public string ScreenshotDir { get; set; } = "";
+    public bool CheckUpdateOnStart { get; set; } = false;
+    public string ThemePackPath { get; set; } = "";
+
+    // ---- 首次启动 ----
+    public bool OobeDone { get; set; }
+
+    [JsonIgnore] public static string FilePath => AppPaths.ConfigFile;
+
+    private static readonly JsonSerializerOptions Opt = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    public static AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+            {
+                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Opt);
+                if (s is not null) return s.Normalize();
+            }
+        }
+        catch (Exception ex) { Log.Error("读取配置失败，用默认值", ex); }
+        return new AppSettings();
+    }
+
+    public AppSettings Normalize()
+    {
+        Scale = Math.Clamp(Scale, 0.8, 1.3);
+        CapsuleOrder ??= new();
+        CapsuleHidden ??= new();
+        PenWidth = Math.Clamp(PenWidth, 1, 24);
+        EraserRadius = Math.Clamp(EraserRadius, 8, 120);
+        if (string.IsNullOrWhiteSpace(Accent) || !Accent.StartsWith('#')) Accent = "#4C8DFF";
+        if (string.IsNullOrWhiteSpace(PenColor) || !PenColor.StartsWith('#')) PenColor = "#FFFF3B30";
+        if (RulerMode is not ("line" or "protractor")) RulerMode = "off";
+        if (TtsEngine is not ("edge")) TtsEngine = "sapi";
+        TtsRate = Math.Clamp(TtsRate, -8, 8);
+        WeatherRefreshMinutes = Math.Clamp(WeatherRefreshMinutes, 5, 720);
+        if (string.IsNullOrWhiteSpace(WeatherCity)) WeatherCity = "铜仁";
+        if (string.IsNullOrWhiteSpace(ScreenshotDir)) ScreenshotDir = AppPaths.Screenshots;
+        return this;
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.Config);
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, Opt));
+            File.Move(tmp, FilePath, overwrite: true);
+        }
+        catch (Exception ex) { Log.Error("保存配置失败", ex); }
+    }
+}

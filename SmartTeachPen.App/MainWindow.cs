@@ -1,0 +1,672 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+
+namespace SmartTeachPen.App;
+
+public sealed class MainWindow : Window
+{
+    private readonly AppSettings _cfg;
+    private readonly AnnotationLayer _layer;
+    private bool _expanded;
+    private bool _annotating;
+    private bool _eraser;
+    private bool _clickThrough;
+    private PixelPoint _pressPos;
+    private SettingsWindow? _settings;
+    private ToastWindow? _toast;
+    private DispatcherTimer? _toastTimer;
+    private readonly EscHook _escHook = new();
+    private ToolPopupWindow? _tools;
+    private RollCallWindow? _roll;
+    private FreezeLayer? _freeze;
+
+    private Palette P => StpTheme.Current;
+    private double S(double v) => v * _cfg.Scale;
+
+    public bool Annotating => _annotating;
+
+    public MainWindow(AppSettings cfg)
+    {
+        _cfg = cfg;
+        _expanded = cfg.Expanded;
+        _layer = new AnnotationLayer(cfg);
+        _escHook.Esc += () => Dispatcher.UIThread.Post(() =>
+        {
+            // 设置页开着时 Esc 只关设置页，别顺手把批注也退了
+            if (_settings is { IsVisible: true }) return;
+            if (_annotating) ToggleAnnotate();
+        });
+        _layer.ClosedByUser += () =>
+        {
+            _escHook.Uninstall();
+            _annotating = false;
+            _eraser = false;
+            _clickThrough = false;
+            Build();
+        };
+        // 批注层一被激活就会跑到主栏上面，主栏必须马上压回去，否则按钮点不到
+        _layer.Activated += (_, _) => KeepOnTop();
+
+        Title = "SmartTeachPen";
+        Icon = AppIcons.Window;
+        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
+        Background = Brushes.Transparent;
+        Topmost = true;
+        ShowInTaskbar = false;
+        CanResize = false;
+        SizeToContent = SizeToContent.Height;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Width = S(92);
+
+        StpTheme.Changed += Rebuild;
+        WeatherService.Changed += OnWeatherChanged;
+        Closed += (_, _) =>
+        {
+            StpTheme.Changed -= Rebuild;
+            WeatherService.Changed -= OnWeatherChanged;
+        };
+
+        Build();
+        Opened += (_, _) => PlaceCapsule();
+    }
+
+    /// <summary>天气数据到位（读缓存 / 刷新）后把顶上那颗温度牌换掉。</summary>
+    private void OnWeatherChanged() =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            try { Build(); } catch { /* 窗口已关就算了 */ }
+        }, DispatcherPriority.Background);
+
+    // ---------------- 外观 ----------------
+
+    private void Rebuild()
+    {
+        Width = S(92);
+        Build();
+    }
+
+    /// <summary>缩放/配置变更后重排主栏（设置页改完立刻调用）。</summary>
+    public void RefreshLayout()
+    {
+        Width = S(92);
+        Build();
+    }
+
+    /// <summary>设置页「窗口 → 启动时展开收纳栏」：立刻按新状态重排主栏。</summary>
+    public void SetExpanded(bool on)
+    {
+        _expanded = on;
+        _cfg.Expanded = on;
+        _cfg.Save();
+        Build();
+    }
+
+    /// <summary>设置页「重置主栏位置」：清掉记忆坐标，放回默认的右侧靠上。</summary>
+    public void ResetCapsulePosition()
+    {
+        _cfg.CapsuleX = -1;
+        _cfg.CapsuleY = -1;
+        _cfg.Save();
+        PlaceCapsule();
+    }
+
+    private void Build()
+    {
+        var stack = new StackPanel { Spacing = S(8), Margin = new Thickness(S(5), S(6), S(5), S(4)) };
+        stack.Children.Add(new Border { Height = S(2), Background = Brushes.Transparent });
+
+        // 主栏组件：顺序与显隐由「编辑主界面」（组件库 + 组件 + 预览）决定
+        foreach (var id in CapsuleCatalog.Order(_cfg))
+        {
+            if (!CapsuleCatalog.Shown(_cfg, id)) continue;
+            var def = CapsuleCatalog.Get(id);
+            if (def is null) continue;
+            // 天气就跟别的组件一样排在胶囊里，不再单独飘一颗圆牌
+            // 收纳栏收起时只留「选择 / 批注 / 橡皮」，其余展开后才出现；批注模式一律全显示
+            if (!_annotating && !_expanded &&
+                id is not (CapsuleCatalog.Select or CapsuleCatalog.Annotate or CapsuleCatalog.Eraser)) continue;
+            var button = CapsuleItemButton(def);
+            if (button is not null) stack.Children.Add(button);
+        }
+
+        if (_annotating)
+        {
+            // 批注模式专属工具：随模式显隐，不进组件库
+            stack.Children.Add(new Ui.CapButton("\uE7A7", "撤销", () => _layer.Undo(), _cfg.Scale, P));
+            stack.Children.Add(new Ui.CapButton("\uE74D", "清屏", () => _layer.Clear(), _cfg.Scale, P));
+            var rulerBtn = new Ui.CapButton(_layer.RulerMode == "protractor" ? "角" : "尺", "尺规（直尺 / 量角器）", ToggleRuler, _cfg.Scale, P, accentWhenActive: true);
+            rulerBtn.Active = _layer.RulerMode != "off";
+            stack.Children.Add(rulerBtn);
+            stack.Children.Add(new Ui.CapButton("\uE722", "截图", Snip, _cfg.Scale, P));
+            stack.Children.Add(new Ui.CapButton("\uE769", "定格", Freeze, _cfg.Scale, P));
+            var throughBtn = new Ui.CapButton("\uE8B7", "穿透", ToggleClickThrough, _cfg.Scale, P, accentWhenActive: true);
+            throughBtn.Active = _clickThrough;
+            stack.Children.Add(throughBtn);
+        }
+        else
+        {
+            foreach (var item in App.Plugins.CapsuleItems)
+            {
+                var captured = item;
+                stack.Children.Add(new Ui.CapButton(captured.Glyph, captured.Tip, captured.OnInvoke, _cfg.Scale, P));
+            }
+        }
+
+        // 收尾那颗品牌圆牌（设计稿里的 logo），点它进设置
+        stack.Children.Add(LogoBadge());
+
+        var hitArea = new Border { Background = Brushes.Transparent };
+        hitArea.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+            _pressPos = Position;
+            BeginMoveDrag(e);
+        };
+        hitArea.PointerReleased += (_, _) =>
+        {
+            if (Position == _pressPos) ToggleExpand();
+            _cfg.CapsuleX = Position.X;
+            _cfg.CapsuleY = Position.Y;
+            _cfg.Save();
+        };
+
+        var root = new Border
+        {
+            CornerRadius = new CornerRadius(S(26)),
+            Background = StpTheme.Brush(P.Surface),
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(1),
+            BoxShadow = new BoxShadows(new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = S(6),
+                Blur = S(20),
+                Color = P.Shadow
+            }),
+            Child = new Grid { Children = { hitArea, stack } }
+        };
+
+        root.ContextMenu = BuildMenu();
+
+        // 一条胶囊到底：天气、设置入口都在胶囊里（点底部 logo 进设置）
+        Content = root;
+    }
+
+    /// <summary>胶囊最底下那颗品牌圆牌：logo + 点一下进设置。</summary>
+    private Control LogoBadge()
+    {
+        var badge = new Border
+        {
+            Width = S(64),
+            Height = S(64),
+            CornerRadius = new CornerRadius(S(32)),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, S(6), 0, S(3)),
+            Background = StpTheme.Brush(P.Dark ? Color.Parse("#FF232329") : Color.Parse("#FFFFFFFF")),
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = new Image
+            {
+                Source = AppIcons.Mark,
+                Width = S(32),
+                Height = S(32),
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        ToolTip.SetTip(badge, $"SmartTeachPen {App.Version} · 点一下进设置");
+        badge.PointerReleased += (_, _) => OpenSettings();
+        return badge;
+    }
+
+    /// <summary>跟 Ui.CapButton 一个模子，但里面放矢量图标（工具、天气这些没字形的）。</summary>
+    private Border IconCap(Control icon, string tip, Action click, bool accentWhenActive = false, bool active = false)
+    {
+        var normal = StpTheme.Brush(P.Text);
+        var border = new Border
+        {
+            Width = 64 * _cfg.Scale,
+            Height = 46 * _cfg.Scale,
+            CornerRadius = new CornerRadius(14 * _cfg.Scale),
+            Background = active && accentWhenActive ? StpTheme.Brush(P.AccentSoft) : Brushes.Transparent,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = icon
+        };
+        ToolTip.SetTip(border, tip);
+
+        if (icon is Avalonia.Controls.Shapes.Path p)
+            p.Stroke = active && accentWhenActive ? StpTheme.Brush(P.Accent) : normal;
+        else if (icon is Grid g)
+            foreach (var child in g.Children.OfType<Avalonia.Controls.Shapes.Path>())
+                child.Stroke = active && accentWhenActive ? StpTheme.Brush(P.Accent) : normal;
+        else if (icon is TextBlock tb)
+            tb.Foreground = active && accentWhenActive ? StpTheme.Brush(P.Accent) : normal;
+
+        var hovered = false;
+        border.PointerEntered += (_, _) =>
+        {
+            hovered = true;
+            if (!active) border.Background = StpTheme.Brush(P.SurfaceHover);
+        };
+        border.PointerExited += (_, _) =>
+        {
+            hovered = false;
+            if (!active) border.Background = Brushes.Transparent;
+        };
+        border.PointerReleased += (_, _) =>
+        {
+            if (hovered) click();
+        };
+        return border;
+    }
+
+    /// <summary>按组件定义生成主栏按钮。返回 null 表示这个组件当前模式不出现。</summary>
+    private Control? CapsuleItemButton(CapsuleDef def)
+    {
+        switch (def.Id)
+        {
+            case CapsuleCatalog.Select:
+                return new Ui.CapButton(def.Glyph, def.Tip, ToggleExpand, _cfg.Scale, P);
+
+            case CapsuleCatalog.Annotate:
+            {
+                var btn = new Ui.CapButton(def.Glyph, _annotating ? "退出批注" : def.Tip,
+                    ToggleAnnotate, _cfg.Scale, P, accentWhenActive: true);
+                btn.Active = _annotating;
+                return btn;
+            }
+
+            case CapsuleCatalog.Eraser:
+                return IconCap(EraserIcon(),
+                    _annotating ? "橡皮（面积擦）" : "橡皮 · 没在批注就先开批注",
+                    TapEraser, accentWhenActive: true, active: _eraser);
+
+            case CapsuleCatalog.RollCall:
+                return new Ui.CapButton(def.Glyph, def.Tip, OpenRollCall, _cfg.Scale, P);
+
+            case CapsuleCatalog.Tools:
+                // 工具：工具箱图标（跟设计稿一致），点开笔宽 / 橡皮大小
+                return IconCap(CapsuleIcons.Toolbox(19 * _cfg.Scale, StpTheme.Brush(P.Text)),
+                    def.Tip, ToggleTools);
+
+            case CapsuleCatalog.Weather:
+                return new Ui.CapButton(def.Glyph, WeatherTip(), ShowWeatherBrief, _cfg.Scale, P);
+
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>橡皮图标：设计稿里那块斜着的橡皮，用字形 E75C（就是同一块橡皮）。</summary>
+    private Control EraserIcon() =>
+        Ui.Glyph("\uE75C", 19 * _cfg.Scale, StpTheme.Brush(_eraser ? P.Accent : P.Text));
+
+    /// <summary>点橡皮：没在批注就先开批注并把橡皮打开，已经在批注就纯切橡皮。</summary>
+    private void TapEraser()
+    {
+        if (!_annotating)
+        {
+            ToggleAnnotate();
+            _eraser = true;
+            _layer.SetEraser(true);
+            Build();
+            KeepOnTop();
+            ShowToast("橡皮已打开：按住拖过去就是面积擦");
+            return;
+        }
+        ToggleEraser();
+    }
+
+    private string WeatherTip()
+    {
+        if (!_cfg.WeatherEnabled) return "天气简报（没开，去设置 → 天气里打开）";
+        var w = WeatherService.Latest;
+        return w is null
+            ? $"天气简报（{_cfg.WeatherCity} · 同步中）"
+            : $"天气简报（{_cfg.WeatherCity} · {w.Temp:0}° {w.Text}）";
+    }
+
+    /// <summary>点天气简报：把当前天气念出来，没开天气就引导去设置。</summary>
+    private void ShowWeatherBrief()
+    {
+        if (!_cfg.WeatherEnabled)
+        {
+            ShowToast("天气简报没开：设置 → 天气里勾上「显示天气」");
+            return;
+        }
+        var w = WeatherService.Latest;
+        ShowToast(w is null
+            ? $"{_cfg.WeatherCity}：天气还在同步，稍等一会儿再点"
+            : $"{_cfg.WeatherCity} {w.Temp:0}° {w.Text} · {w.TMin:0}~{w.TMax:0}° · {w.Updated:HH:mm} 更新");
+    }
+
+    private void PlaceCapsule()
+    {
+        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        if (screen is null) return;
+
+        var wa = screen.WorkingArea;
+        var scale = screen.Scaling;
+        var widthPx = (int)(S(92) * scale);
+
+        int x, y;
+        if (_cfg.CapsuleX >= 0 && _cfg.CapsuleY >= 0)
+        {
+            x = _cfg.CapsuleX;
+            y = _cfg.CapsuleY;
+        }
+        else
+        {
+            x = wa.X + wa.Width - widthPx - (int)(20 * scale);
+            y = wa.Y + (int)(wa.Height * 0.22);
+        }
+
+        // 夹回可视区域，防止上次拔显示器/改分辨率后主栏丢在屏幕外
+        x = Math.Clamp(x, wa.X, Math.Max(wa.X, wa.X + wa.Width - widthPx));
+        y = Math.Clamp(y, wa.Y, Math.Max(wa.Y, wa.Y + wa.Height - (int)(120 * scale)));
+        Position = new PixelPoint(x, y);
+    }
+
+    // ---------------- 行为 ----------------
+
+    private void ToggleExpand()
+    {
+        _expanded = !_expanded;
+        _cfg.Expanded = _expanded;
+        _cfg.Save();
+        Build();
+    }
+
+    private void ToggleTheme()
+    {
+        _cfg.Dark = !_cfg.Dark;
+        _cfg.Save();
+        App.ApplyTheme();
+    }
+
+    private void ToggleAnnotate()
+    {        if (_annotating)
+        {
+            _layer.Leave();
+            _escHook.Uninstall();
+            _annotating = false;
+            _eraser = false;
+            _clickThrough = false;
+            Build();
+            Log.Info("退出批注");
+        }
+        else
+        {
+            _annotating = true;
+            _layer.Enter();
+            if (_cfg.RulerMode != "off") _layer.SetRuler(_cfg.RulerMode);
+            _escHook.Install();
+            Build();
+            KeepOnTop();
+            ShowToast("批注中：Esc 退出 ·「穿透」可操作下面课件");
+            Log.Info("进入批注");
+        }
+    }
+
+    /// <summary>调试用（--annotate）：直接进批注模式，省得手点主栏。</summary>
+    public void ToggleAnnotateDebug() => ToggleAnnotate();
+
+    private void ToggleClickThrough()
+    {
+        _clickThrough = !_clickThrough;
+        _layer.SetClickThrough(_clickThrough);
+        Build();
+        KeepOnTop();
+        ShowToast(_clickThrough ? "已穿透：点击落到下面的课件，批注仍在" : "已关闭穿透");
+    }
+
+    /// <summary>
+    /// 置顶组里的顺序（后压的在上）：批注层 → 主栏 → 设置页。
+    /// 设置页必须在最上面，否则批注画布会盖住它，连右上角的 ✕ 都点不到。
+    /// </summary>
+    private void KeepOnTop()
+    {
+        var layer = _layer.Handle;
+        if (layer != IntPtr.Zero) NativeMethods.BringToTop(layer);
+
+        var me = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (me != IntPtr.Zero) NativeMethods.BringToTop(me);
+
+        var settings = _settings?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (settings != IntPtr.Zero) NativeMethods.BringToTop(settings);
+    }
+
+    /// <summary>右键主栏也能出菜单，别只靠托盘。</summary>
+    private ContextMenu BuildMenu()
+    {
+        var menu = new ContextMenu();
+        var collapse = new MenuItem { Header = _expanded ? "收起收纳栏" : "展开收纳栏" };
+        collapse.Click += (_, _) => ToggleExpand();
+        var settings = new MenuItem { Header = "设置" };
+        settings.Click += (_, _) => OpenSettings();
+        var restart = new MenuItem { Header = "重启" };
+        restart.Click += (_, _) => RestartApp();
+        var exit = new MenuItem { Header = "退出" };
+        exit.Click += (_, _) => App.ExitApp();
+        menu.Items.Add(collapse);
+        menu.Items.Add(settings);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(restart);
+        menu.Items.Add(exit);
+        return menu;
+    }
+
+    private void ToggleEraser()
+    {
+        _eraser = !_eraser;
+        _layer.SetEraser(_eraser);
+        Build();
+    }
+
+    /// <summary>笔宽 / 橡皮大小的浮动面板，贴着主栏左侧。</summary>
+    private void ToggleTools()
+    {
+        if (_tools is not null && _tools.IsVisible)
+        {
+            _tools.Close();
+            _tools = null;
+            return;
+        }
+        _tools = new ToolPopupWindow(_cfg);
+        _tools.Closed += (_, _) => _tools = null;
+        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        var scaling = screen?.Scaling ?? 1;
+        _tools.ShowBeside(Position, S(92) * scaling, scaling);
+    }
+
+    /// <summary>尺规三态循环：关 → 直尺 → 量角器 → 关。</summary>
+    private void ToggleRuler()
+    {
+        var next = _layer.RulerMode switch
+        {
+            "off" => "line",
+            "line" => "protractor",
+            _ => "off"
+        };
+        _layer.SetRuler(next);
+        _cfg.RulerMode = next;
+        _cfg.Save();
+        Build();
+        ShowToast(next switch
+        {
+            "line" => "直尺：拖尺子移动、滚轮转向，笔碰尺边会吸附成直线",
+            "protractor" => "量角器：拖动移动、滚轮转向",
+            _ => "已收起尺规"
+        });
+    }
+
+    /// <summary>截图：先把自己藏起来，再框选，框完进剪贴板并落盘。</summary>
+    private async void Snip()
+    {
+        try
+        {
+            var area = ScreenCapture.FullPixels(this);
+            var scaling = (Screens.Primary ?? Screens.All.First()).Scaling;
+            var layerWasVisible = _annotating;
+            _layer.Hide();
+            Hide();
+            await Task.Delay(220);
+
+            var shot = ScreenCapture.Capture(area);
+            if (shot is null)
+            {
+                Show();
+                if (layerWasVisible) _layer.Show();
+                KeepOnTop();
+                ShowToast("抓屏失败，看看显卡驱动或权限");
+                return;
+            }
+
+            var snip = new SnipLayer(shot, area, scaling, path =>
+            {
+                Show();
+                if (layerWasVisible) _layer.Show();
+                KeepOnTop();
+                ShowToast(path is null ? "已取消截图" : $"截图已复制并保存：{Path.GetFileName(path)}");
+            });
+            snip.Closed += (_, _) =>
+            {
+                if (!IsVisible) Show();
+                if (layerWasVisible && !_layer.IsVisible) _layer.Show();
+                KeepOnTop();
+            };
+            snip.Show();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("截图失败", ex);
+            Show();
+            ShowToast("截图失败，看日志");
+        }
+    }
+
+    /// <summary>定格：把当前画面拍下来铺成一层，讲课时画面就不动了。</summary>
+    private async void Freeze()
+    {
+        try
+        {
+            var area = ScreenCapture.WorkAreaPixels(this);
+            var scaling = (Screens.Primary ?? Screens.All.First()).Scaling;
+            Hide();
+            await Task.Delay(200);
+            var shot = ScreenCapture.Capture(area);
+            Show();
+
+            if (shot is null)
+            {
+                ShowToast("定格失败：抓不到屏幕");
+                KeepOnTop();
+                return;
+            }
+
+            if (_annotating)
+            {
+                _layer.Leave();
+                _escHook.Uninstall();
+                _annotating = false;
+                _eraser = false;
+                _clickThrough = false;
+                Build();
+            }
+
+            _freeze = new FreezeLayer(shot, area, scaling);
+            _freeze.Closed += (_, _) => _freeze = null;
+            _freeze.Show();
+            KeepOnTop();
+            ShowToast("已定格：点一下画面或 Esc 恢复");
+            Log.Info("定格");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("定格失败", ex);
+            ShowToast("定格失败，看日志");
+        }
+    }
+
+    public void OpenRollCall()
+    {
+        if (_roll is not null && _roll.IsVisible)
+        {
+            _roll.Activate();
+            return;
+        }
+        _roll = new RollCallWindow(_cfg);
+        _roll.Closed += (_, _) => _roll = null;
+        _roll.Show();
+    }
+
+    public void OpenSettings(string? startPageId = null)
+    {
+        if (_settings is not null && _settings.IsVisible)
+        {
+            _settings.Activate();
+            KeepOnTop();
+            return;
+        }
+        _settings = new SettingsWindow(_cfg, startPageId);
+        _settings.Closed += (_, _) =>
+        {
+            _settings = null;
+            KeepOnTop(); // 设置页关掉，批注层回到直接压在下面
+        };
+        // 设置页每次被点回来都重压一次，保证它不会掉到画布下面
+        _settings.Activated += (_, _) => KeepOnTop();
+        _settings.Show();
+        _settings.Activate();
+        KeepOnTop();
+    }
+
+    /// <summary>设置页改了尺规默认值后，同步到批注层。</summary>
+    public void ApplyRulerFromConfig()
+    {
+        if (_annotating) _layer.SetRuler(_cfg.RulerMode);
+    }
+
+    public void ShowToast(string message)
+    {
+        _toast ??= new ToastWindow();
+        _toast.ShowMessage(message, this);
+
+        _toastTimer?.Stop();
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.4) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer?.Stop();
+            _toast?.Hide();
+        };
+        _toastTimer.Start();
+    }
+
+    public void RestartApp()
+    {
+        try
+        {
+            var exe = AppPaths.AppExe;
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true });
+        }
+        catch (Exception ex) { Log.Error("重启失败", ex); }
+        App.Settings.Save();
+        Environment.Exit(0);
+    }
+}
+
+
+
+
+
+
+
+

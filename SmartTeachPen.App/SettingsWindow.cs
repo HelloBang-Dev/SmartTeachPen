@@ -1,0 +1,1707 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using SmartTeachPen.Sdk;
+using System.Text.Json.Nodes;
+
+namespace SmartTeachPen.App;
+
+/// <summary>设置窗：自绘标题栏 + 左侧分组导航，跟主栏同一套配色。</summary>
+public sealed class SettingsWindow : Window
+{
+    private readonly AppSettings _cfg;
+    private readonly StackPanel _nav = new() { Spacing = 2 };
+    private readonly ScrollViewer _navScroll = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+    private readonly List<Control> _navRows = new();
+    private readonly ContentControl _body = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly List<(string Section, string Id, string Title, string Glyph, Func<Control> Page)> _pages = new();
+    private int _selected;
+    private Grid? _rootGrid;
+
+    private Palette P => StpTheme.Current;
+
+    public SettingsWindow(AppSettings cfg, string? startPage = null)
+    {
+        _cfg = cfg;
+
+        Title = "SmartTeachPen 设置";
+        Icon = AppIcons.Window;
+        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
+        Background = Brushes.Transparent;
+        // 设置页要比批注画布更高一层：画布是置顶窗，这里也置顶，再把画布请出置顶组
+        Topmost = true;
+        Width = 980;
+        Height = 660;
+        CanResize = false;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+        BuildPages();
+        if (!string.IsNullOrWhiteSpace(startPage))
+        {
+            var index = _pages.FindIndex(p =>
+                string.Equals(p.Id, startPage, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(p.Title, startPage, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0) _selected = index;
+        }
+        Build();
+
+        // 设置页自己再抢一次最上：批注画布会时不时被激活，光靠外面调顺序不保险
+        Activated += (_, _) =>
+        {
+            var handle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (handle != IntPtr.Zero) NativeMethods.BringToTop(handle);
+        };
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) Close();
+        };
+
+        StpTheme.Changed += Rebuild;
+        Closed += (_, _) => StpTheme.Changed -= Rebuild;
+    }
+
+    private void BuildPages()
+    {
+        _pages.Clear();
+        // 分组和顺序跟 ClassIsland 2.x 的设置窗对齐：通用 / 主界面 / 更新 / 插件 / 主题 / 关于
+        _pages.Add(("通用", "basic", "基本", "\uE7EF", PageBasic));
+        _pages.Add(("通用", "clock", "时钟", "\uE916", PageClock));
+        _pages.Add(("通用", "storage", "存储", "\uEDA2", PageStorage));
+        _pages.Add(("通用", "privacy", "隐私", "\uE72E", PagePrivacy));
+        _pages.Add(("通用", "adv", "高级", "\uE713", PageAdvanced));
+        _pages.Add(("主界面", "components", "组件", "\uE8B3", PageComponents));
+        _pages.Add(("主界面", "appearance", "外观", "\uE790", PageAppearance));
+        _pages.Add(("主界面", "window", "窗口", "\uE737", PageWindow));
+        _pages.Add(("主界面", "reminder", "提醒", "\uEA8F", PageReminder));
+        _pages.Add(("主界面", "weather", "天气", "\uE706", PageWeather));
+        _pages.Add(("更新", "update", "更新", "\uE895", PageUpdate));
+        _pages.Add(("插件", "plug", "插件", "\uEA86", PagePlugins));
+        _pages.Add(("主题", "theme", "主题", "\uE793", PageThemes));
+        _pages.Add(("关于", "about", "关于", "\uE946", PageAbout));
+
+        // 插件自带的设置页必须插在「插件」页正下方，和它同属一个「插件」分组；
+        // 之前追加到末尾会在导航里多出一个「插件」标题，看起来像两个插件组。
+        var insertAt = _pages.FindIndex(p => p.Id == "plug") + 1;
+        foreach (var page in App.Plugins.SettingsPages)
+            _pages.Insert(insertAt++, ("插件", page.Id, page.Title, page.Glyph, page.CreateView));
+    }
+
+    private void Rebuild()
+    {
+        Build();
+    }
+
+    private void Build()
+    {
+        // 重建时 _nav / _body 还挂在上一轮的外壳上，先摘下来，否则 Avalonia 会报
+        // “The Control already has a parent”。
+        // 左边导航是同一个 ScrollViewer 复用的，重建前先把滚动位置记下来，重建后还原，
+        // 否则点下面那几个菜单（插件 / 主题 / 关于 …）会当场弹回最顶端。
+        var navKeep = _navScroll.Offset.Y;
+        Detach(_nav);
+        Detach(_navScroll); // 导航壳子要复用，得先从上一轮的边框上摘下来，否则会报 already has a parent
+        Detach(_body);
+
+        var title = new Grid
+        {
+            Height = 46,
+            Background = Brushes.Transparent,
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto")
+        };
+
+        var brand = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Margin = new Thickness(16, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        brand.Children.Add(new Image
+        {
+            Source = AppIcons.Mark,
+            Width = 18,
+            Height = 18,
+            Stretch = Stretch.Uniform,
+            Margin = new Thickness(0, 0, 0, 0)
+        });
+        brand.Children.Add(Ui.Label("SmartTeachPen", 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        brand.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Background = StpTheme.Brush(P.AccentSoft),
+            Padding = new Thickness(6, 1),
+            Child = Ui.Label($"v{App.Version}", 11, StpTheme.Brush(P.Accent))
+        });
+
+        var close = new Ui.CapButton("\uE711", "关闭", Close, 0.78, P);
+        close.Width = 34;
+        close.Height = 34;
+        close.Margin = new Thickness(0, 0, 10, 0);
+        close.HorizontalAlignment = HorizontalAlignment.Right;
+
+        title.Children.Add(brand);
+        Grid.SetColumn(brand, 0);
+        title.Children.Add(close);
+        Grid.SetColumn(close, 2);
+        title.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e);
+        };
+
+        // 左侧导航：分组标题 + 页项，跟 CI 一样按组竖排
+        _nav.Children.Clear();
+        _navRows.Clear();
+        _nav.Margin = new Thickness(10, 6, 10, 12);
+        var lastSection = "";
+        for (var i = 0; i < _pages.Count; i++)
+        {
+            var index = i;
+            var page = _pages[i];
+
+            if (page.Section != lastSection)
+            {
+                lastSection = page.Section;
+                _nav.Children.Add(new TextBlock
+                {
+                    Text = page.Section,
+                    FontSize = 11,
+                    FontFamily = Ui.TextFont,
+                    Foreground = StpTheme.Brush(P.TextMuted),
+                    Margin = new Thickness(12, _nav.Children.Count == 0 ? 2 : 12, 0, 3)
+                });
+            }
+
+            var row = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 9),
+                Background = i == _selected ? StpTheme.Brush(P.AccentSoft) : Brushes.Transparent,
+                Child = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 10,
+                    Children =
+                    {
+                        Ui.Glyph(page.Glyph, 15, StpTheme.Brush(i == _selected ? P.Accent : P.Text)),
+                        Ui.Label(page.Title, 13, StpTheme.Brush(i == _selected ? P.Accent : P.Text))
+                    }
+                }
+            };
+            row.PointerReleased += (_, _) =>
+            {
+                _selected = index;
+                Build();
+            };
+            row.PointerEntered += (_, _) => { if (index != _selected) row.Background = StpTheme.Brush(P.SurfaceHover); };
+            row.PointerExited += (_, _) => { if (index != _selected) row.Background = Brushes.Transparent; };
+            _navRows.Add(row);
+            _nav.Children.Add(row);
+        }
+
+        var navHost = new Border
+        {
+            Background = StpTheme.Brush(P.SurfaceAlt, 0x66),
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = _navScroll
+        };
+        _navScroll.Content = _nav;
+
+        // 内容区
+        _body.Content = _selected < _pages.Count ? _pages[_selected].Page() : null;
+        var bodyHost = new Border { Padding = new Thickness(26, 10, 26, 18), Child = _body };
+
+        var bodyGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("206,*") };
+        bodyGrid.Children.Add(navHost);
+        Grid.SetColumn(navHost, 0);
+        bodyGrid.Children.Add(bodyHost);
+        Grid.SetColumn(bodyHost, 1);
+
+        _rootGrid = new Grid { RowDefinitions = new RowDefinitions("46,*") };
+        _rootGrid.Children.Add(title);
+        Grid.SetRow(title, 0);
+        _rootGrid.Children.Add(bodyGrid);
+        Grid.SetRow(bodyGrid, 1);
+
+        Content = new Border
+        {
+            CornerRadius = new CornerRadius(16),
+            Background = StpTheme.Brush(P.Surface),
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(1),
+            BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 10, Blur = 34, Color = P.Shadow }),
+            Child = _rootGrid
+        };
+
+        // 布局量完再把导航滚回去，并保证选中的那一项在可视区里
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            var max = Math.Max(0, _navScroll.Extent.Height - _navScroll.Viewport.Height);
+            var offset = Math.Min(navKeep, max);
+
+            if (_selected >= 0 && _selected < _navRows.Count)
+            {
+                var row = _navRows[_selected];
+                var top = row.Bounds.Y;
+                var height = row.Bounds.Height;
+                var view = _navScroll.Viewport.Height;
+                if (height > 0 && view > 0)
+                {
+                    if (top < offset) offset = top - 4;
+                    else if (top + height > offset + view) offset = top + height - view + 4;
+                }
+            }
+
+            _navScroll.Offset = new Vector(0, Math.Clamp(offset, 0, max));
+        }, Avalonia.Threading.DispatcherPriority.Loaded);
+    }
+
+    // ---------------- 页面 ----------------
+
+    private Control PageBasic()
+    {
+        var panel = Page("基本", "主栏行为与常规选项，改完立即生效。");
+
+        panel.Children.Add(Row("开机自启",
+            "登录 Windows 后自动拉起主栏（写 HKCU 的 Run 项）。",
+            Toggle(_cfg.AutoStart, on =>
+            {
+                _cfg.AutoStart = on;
+                _cfg.Save();
+                ShortcutService.SetAutoStart(on);
+            })));
+
+        panel.Children.Add(Row("重新走欢迎向导", "下次启动重新弹一遍首次启动向导（不删配置）。",
+            TextButton("设为此状态", () =>
+            {
+                _cfg.OobeDone = false;
+                _cfg.Save();
+                App.Capsule?.ShowToast("下次启动会再走一次向导");
+            })));
+
+        panel.Children.Add(Row("创建桌面快捷方式",
+            "在桌面放一个指向当前 exe 的快捷方式，图标取自 exe。",
+            TextButton("创建", () =>
+            {
+                var ok = ShortcutService.CreateDesktopShortcut();
+                App.Capsule?.ShowToast(ok ? "桌面快捷方式已创建" : "创建失败，看日志");
+            })));
+
+        panel.Children.Add(Row("开始菜单快捷方式",
+            "不想让桌面变乱就把入口放到开始菜单。",
+            TextButton("创建", () =>
+            {
+                var ok = ShortcutService.CreateStartMenuShortcut();
+                App.Capsule?.ShowToast(ok ? "开始菜单快捷方式已创建" : "创建失败，看日志");
+            })));
+
+        return panel;
+    }
+
+    // ---------------- 时钟 ----------------
+
+    private Control PageClock()
+    {
+        var panel = Page("时钟", "顶栏看板上的时钟显示方式，改完看板当场跟着变。");
+
+        if (!IslandBridge.Available)
+        {
+            panel.Children.Add(Ui.Card(Ui.Label("没装 SmartTeachIsland（顶栏看板）插件，装了才有时钟可配。",
+                12, StpTheme.Brush(P.TextMuted)), 12, P, 14));
+            return panel;
+        }
+
+        var cfg = IslandBridge.Load();
+        var order = IslandBridge.Order(cfg);
+
+        panel.Children.Add(Row("在看板显示时钟",
+            "关掉后顶栏不再有时钟块，其它组件自动顶上。",
+            Toggle(IslandBridge.Bool(cfg, "ShowClock", true),
+                on => IslandBridge.Set("ShowClock", JsonValue.Create(on)))));
+
+        panel.Children.Add(Row("24 小时制",
+            "关掉走 12 小时制，上午 / 下午带 AM、PM。",
+            Toggle(IslandBridge.Bool(cfg, "Hour24", true),
+                on => IslandBridge.Set("Hour24", JsonValue.Create(on)))));
+
+        panel.Children.Add(Row("显示秒",
+            "上课看秒更准，但每秒都在刷，低配机器建议关。",
+            Toggle(IslandBridge.Bool(cfg, "ShowSeconds", false),
+                on => IslandBridge.Set("ShowSeconds", JsonValue.Create(on)))));
+
+        panel.Children.Add(Row("显示日期",
+            "时钟下面那行「12月31日 周四」。",
+            Toggle(IslandBridge.Bool(cfg, "ShowDate", true),
+                on => IslandBridge.Set("ShowDate", JsonValue.Create(on)))));
+
+        panel.Children.Add(Row("时钟字号",
+            "0.8 – 1.8 倍，跟组件页的字号是同一个值。",
+            Slider(0.8, 1.8, IslandBridge.Number(cfg, "FontScale", 1.0),
+                v => IslandBridge.Set("FontScale", JsonValue.Create(Math.Round(v, 2))))));
+
+        panel.Children.Add(Row("组件顺序", string.Join(" → ", order.Select(Name)),
+            TextButton("去组件页排", () =>
+            {
+                _selected = _pages.FindIndex(p => p.Id == "components");
+                Build();
+            })));
+
+        return panel;
+    }
+
+    private static string Name(string id) => id switch
+    {
+        "clock" => "时钟",
+        "weather" => "天气",
+        "timetable" => "课表",
+        _ => id
+    };
+
+    // ---------------- 组件：CI 同款图形化编辑 ----------------
+
+    private Control PageComponents()
+    {
+        var panel = Page("组件", "主栏是屏幕右侧那条竖胶囊；顶栏看板是 SmartTeachIsland 插件的横条。两块各排各的，进图形化编辑器排。");
+
+        // ---- 主栏（STP 自己的竖胶囊）：组件库 + 组件 + 预览 ----
+        panel.Children.Add(Ui.Label("主栏", 12, StpTheme.Brush(P.TextMuted)));
+        panel.Children.Add(Row("编辑方式 · 推荐图形化",
+            "组件库 + 组件 + 预览三栏：左边点卡片加减组件，中间按住行拖动换顺序，右边实时看主栏效果。",
+            TextButton("打开编辑器", OpenIslandEditor)));
+        panel.Children.Add(CapsulePreviewCard());
+
+        if (!IslandBridge.Available)
+        {
+            panel.Children.Add(Ui.Card(Ui.Label("没装 SmartTeachIsland（顶栏看板）插件，顶栏看板这块暂时没有可配的。",
+                12, StpTheme.Brush(P.TextMuted)), 12, P, 14));
+            return panel;
+        }
+
+        panel.Children.Add(Ui.Label("顶栏看板 · SmartTeachIsland", 12, StpTheme.Brush(P.TextMuted)));
+
+        var cfg = IslandBridge.Load();
+        var order = IslandBridge.Order(cfg);
+        var scale = Math.Clamp(IslandBridge.Number(cfg, "FontScale", 1.0), 0.8, 1.8);
+        var shown = order.Where(id => IslandBridge.Bool(cfg, ShowKey(id), true)).ToArray();
+
+        panel.Children.Add(Ui.Label("顶栏预览", 12, StpTheme.Brush(P.TextMuted)));
+
+        // 预览：跟真看板同一套排版（深色玻璃条 + 竖分隔线），只是数据是示例值
+        var strip = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 14 * scale,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        for (var i = 0; i < shown.Length; i++)
+        {
+            if (i > 0) strip.Children.Add(PreviewDivider(22 * scale));
+            strip.Children.Add(PreviewBlock(shown[i], scale));
+        }
+        if (shown.Length == 0)
+            strip.Children.Add(Ui.Label("三块都关掉了，顶栏会是空的。", 12, StpTheme.Brush(Color.Parse("#99FFFFFF"))));
+
+        var grip = new Border
+        {
+            Width = 14,
+            Height = 40,
+            CornerRadius = new CornerRadius(7),
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = StpTheme.Brush(Color.Parse("#26FFFFFF")),
+            Child = Ui.Glyph("\uE700", 10, StpTheme.Brush(Color.Parse("#88FFFFFF")))
+        };
+        ToolTip.SetTip(grip, "看板只有一行，位置在「窗口」页调");
+
+        var stripRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { grip, strip }
+        };
+
+        panel.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(14),
+            Background = StpTheme.Brush(Color.Parse("#EE121216")),
+            Padding = new Thickness(14, 9),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = stripRow
+        });
+
+        panel.Children.Add(Ui.Label("组件清单", 12, StpTheme.Brush(P.TextMuted)));
+
+        for (var i = 0; i < order.Length; i++)
+        {
+            var id = order[i];
+            var key = ShowKey(id);
+            var up = i > 0;
+            var down = i < order.Length - 1;
+
+            var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            right.Children.Add(SmallButton("\uE70E", "上移", up, () => MoveComponent(id, -1)));
+            right.Children.Add(SmallButton("\uE70D", "下移", down, () => MoveComponent(id, +1)));
+            right.Children.Add(Toggle(IslandBridge.Bool(cfg, key, true), on =>
+            {
+                IslandBridge.Set(key, JsonValue.Create(on));
+                Build();
+            }));
+
+            panel.Children.Add(ComponentRow(id, right));
+        }
+
+        // ---- 组件库：CI 那种「已添加/添加」的小卡片 ----
+        panel.Children.Add(Ui.Label("组件库", 12, StpTheme.Brush(P.TextMuted)));
+        panel.Children.Add(Ui.Label("内置· SmartTeachIsland", 11.5, StpTheme.Brush(P.TextMuted)));
+
+        var tiles = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*") };
+        for (var i = 0; i < order.Length; i++)
+        {
+            var id = order[i];
+            var on = IslandBridge.Bool(cfg, ShowKey(id), true);
+            var tile = LibraryTile(id, on);
+            tiles.Children.Add(tile);
+            Grid.SetColumn(tile, i);
+        }
+        panel.Children.Add(tiles);
+
+        panel.Children.Add(Row("整体字号", "0.8 – 1.8 倍，时钟 / 天气 / 课表一起缩放，只影响看板不影响主栏。",
+            Slider(0.8, 1.8, scale, v =>
+                IslandBridge.Set("FontScale", JsonValue.Create(Math.Round(v, 2))))));
+
+        panel.Children.Add(Row("看板数据来源",
+            "天气读主程序的 weather.json；课表读插件自己那份 island.json。",
+            TextButton("打开目录", () =>
+            {
+                var path = IslandBridge.ConfigPath;
+                if (path is null) return;
+                var dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) OpenFolder(dir);
+            })));
+
+        return panel;
+    }
+
+    private static string ShowKey(string id) => id switch
+    {
+        "clock" => "ShowClock",
+        "weather" => "ShowWeather",
+        _ => "ShowTimetable"
+    };
+
+    private Control ComponentRow(string id, Control right)
+    {
+        var glyph = id switch { "clock" => "\uE916", "weather" => "\uE706", _ => "\uE8A7" };
+        var desc = id switch
+        {
+            "clock" => "当前时间 + 日期，24 小时制 / 显示秒在「时钟」页配。",
+            "weather" => "温度与天气文案，数据来自主程序的天气缓存。",
+            _ => "当前第几节上什么课、下一节什么时候开始。"
+        };
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        var icon = new Border
+        {
+            Width = 32,
+            Height = 32,
+            CornerRadius = new CornerRadius(9),
+            Background = StpTheme.Brush(P.AccentSoft),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0),
+            Child = Ui.Glyph(glyph, 16, StpTheme.Brush(P.Accent))
+        };
+        grid.Children.Add(icon);
+
+        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(Ui.Label(Name(id), 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        text.Children.Add(Ui.Label(desc, 11.5, StpTheme.Brush(P.TextMuted)));
+        grid.Children.Add(text);
+        Grid.SetColumn(text, 1);
+
+        right.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(right);
+        Grid.SetColumn(right, 2);
+
+        return Ui.Card(grid, 12, P, 12);
+    }
+
+    private Control SmallButton(string glyph, string tip, bool enabled, Action click)
+    {
+        var border = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(8),
+            Background = StpTheme.Brush(enabled ? P.AccentSoft : StpTheme.WithAlpha(P.TextMuted, 0x14)),
+            Cursor = new Cursor(enabled ? StandardCursorType.Hand : StandardCursorType.Arrow),
+            Opacity = enabled ? 1 : 0.4,
+            Child = Ui.Glyph(glyph, 12, StpTheme.Brush(enabled ? P.Accent : P.TextMuted))
+        };
+        ToolTip.SetTip(border, tip);
+        if (enabled) border.PointerReleased += (_, _) => click();
+        return border;
+    }
+
+    /// <summary>组件库里的卡片：图标 + 名称 + 说明 + 添加/已添加。</summary>
+    private Control LibraryTile(string id, bool on)
+    {
+        var glyph = id switch { "clock" => "\uE916", "weather" => "\uE706", _ => "\uE8A7" };
+        var name = id switch { "clock" => "时钟", "weather" => "天气简况", _ => "课程表" };
+        var desc = id switch
+        {
+            "clock" => "显示现在的时间，可精确到秒。",
+            "weather" => "显示当前天气概况与温度区间。",
+            _ => "显示当前课程与下一节时间。"
+        };
+
+        var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        top.Children.Add(Ui.Glyph(glyph, 18, StpTheme.Brush(P.Accent)));
+        top.Children.Add(Ui.Label(name, 12.5, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+
+        var body = new StackPanel { Spacing = 3 };
+        body.Children.Add(top);
+        body.Children.Add(Ui.Label(desc, 11, StpTheme.Brush(P.TextMuted)));
+
+        var action = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = StpTheme.Brush(on ? StpTheme.WithAlpha(P.TextMuted, 0x14) : P.AccentSoft),
+            Padding = new Thickness(9, 4),
+            Margin = new Thickness(0, 6, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = Ui.Label(on ? "已添加 ✓" : "＋ 添加", 11,
+                StpTheme.Brush(on ? P.TextMuted : P.Accent), FontWeight.SemiBold)
+        };
+        action.PointerReleased += (_, _) =>
+        {
+            IslandBridge.Set(ShowKey(id), JsonValue.Create(!on));
+            Build();
+        };
+        body.Children.Add(action);
+
+        var card = Ui.Card(body, 12, P, 12);
+        card.Margin = new Thickness(0, 0, 8, 0);
+        return card;
+    }
+
+    /// <summary>主栏当前排布的小样：横向一颗颗小胶囊，点一下进编辑器。</summary>
+    private Control CapsulePreviewCard()
+    {
+        var order = CapsuleCatalog.Order(_cfg);
+        var shown = order.Where(id => CapsuleCatalog.Shown(_cfg, id)).ToList();
+        var hiddenCount = order.Count - shown.Count;
+
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        foreach (var id in shown)
+        {
+            var def = CapsuleCatalog.Get(id);
+            if (def is null) continue;
+            var pill = new Border
+            {
+                Width = 34,
+                Height = 26,
+                CornerRadius = new CornerRadius(9),
+                Background = StpTheme.Brush(id == CapsuleCatalog.Annotate ? P.AccentSoft : P.Surface),
+                BorderBrush = StpTheme.Brush(P.Border),
+                BorderThickness = new Thickness(1),
+                Child = string.IsNullOrEmpty(def.Glyph)
+                    ? CapsuleIcons.Toolbox(14, StpTheme.Brush(id == CapsuleCatalog.Annotate ? P.Accent : P.Text))
+                    : Ui.Glyph(def.Glyph, 12,
+                        StpTheme.Brush(id == CapsuleCatalog.Annotate ? P.Accent : P.Text))
+            };
+            ToolTip.SetTip(pill, def.Name);
+            row.Children.Add(pill);
+        }
+        if (shown.Count == 0)
+            row.Children.Add(Ui.Label("主栏一个组件都没有，点编辑器加回来。", 11.5, StpTheme.Brush(P.TextMuted)));
+
+        var tail = hiddenCount > 0
+            ? $"· 还藏着 {hiddenCount} 个"
+            : "";
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Background = StpTheme.Brush(P.SurfaceAlt),
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 8),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 10,
+                Children =
+                {
+                    row,
+                    Ui.Label(string.Join(" → ", shown.Select(DisplayName)) + tail, 11, StpTheme.Brush(P.TextMuted))
+                }
+            }
+        };
+        ToolTip.SetTip(card, "点这里打开编辑器");
+        card.PointerReleased += (_, _) => OpenIslandEditor();
+        return card;
+    }
+
+    private static string DisplayName(string id) => CapsuleCatalog.Get(id)?.Name ?? id;
+
+    private IslandEditor? _editor;
+    private void OpenIslandEditor()
+    {
+        if (_editor is not null && _editor.IsVisible)
+        {
+            _editor.Activate();
+            return;
+        }
+        _editor = new IslandEditor(_cfg);
+        _editor.Closed += (_, _) =>
+        {
+            _editor = null;
+            Build(); // 编辑器里改完，回来刷新预览和清单
+        };
+        _editor.Show();
+    }
+
+    private void MoveComponent(string id, int delta)    {
+        var list = IslandBridge.Order(IslandBridge.Load()).ToList();
+        var i = list.IndexOf(id);
+        var j = i + delta;
+        if (i < 0 || j < 0 || j >= list.Count) return;
+        (list[i], list[j]) = (list[j], list[i]);
+        IslandBridge.Set("Order", new JsonArray(list.Select(x => (JsonNode)x!).ToArray()));
+        Build();
+    }
+
+    /// <summary>预览里的一块组件：字体、层级和真看板一致，数据是示例值。</summary>
+    private Control PreviewBlock(string id, double scale)
+    {
+        var white = StpTheme.Brush(Color.Parse("#FFFFFFFF"));
+        switch (id)
+        {
+            case "clock":
+            {
+                var block = new StackPanel();
+                block.Children.Add(new TextBlock
+                {
+                    Text = "08:45",
+                    FontSize = 26 * scale,
+                    FontWeight = FontWeight.SemiBold,
+                    FontFamily = Ui.TextFont,
+                    Foreground = white
+                });
+                block.Children.Add(new TextBlock
+                {
+                    Text = "12月31日 周四",
+                    FontSize = 11 * scale,
+                    FontFamily = Ui.TextFont,
+                    Opacity = 0.75,
+                    Foreground = white,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                return block;
+            }
+            case "weather":
+            {
+                var block = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 * scale };
+                block.Children.Add(new TextBlock
+                {
+                    Text = "\uE708",
+                    FontFamily = Ui.GlyphFont,
+                    FontSize = 22 * scale,
+                    Foreground = StpTheme.Brush(Color.Parse("#FFE9B44C")),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                block.Children.Add(new TextBlock
+                {
+                    Text = "26° 多云  18~27°",
+                    FontSize = 13 * scale,
+                    FontFamily = Ui.TextFont,
+                    Foreground = white,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                return block;
+            }
+            default:
+            {
+                var block = new StackPanel();
+                block.Children.Add(new TextBlock
+                {
+                    Text = "第 3 节 · 数学",
+                    FontSize = 13 * scale,
+                    FontWeight = FontWeight.SemiBold,
+                    FontFamily = Ui.TextFont,
+                    Foreground = white
+                });
+                block.Children.Add(new TextBlock
+                {
+                    Text = "09:55 开始",
+                    FontSize = 11 * scale,
+                    FontFamily = Ui.TextFont,
+                    Opacity = 0.72,
+                    Foreground = white
+                });
+                return block;
+            }
+        }
+    }
+
+    private static Control PreviewDivider(double height) => new Border
+    {
+        Width = 1,
+        Height = height,
+        Background = StpTheme.Brush(Color.Parse("#33FFFFFF")),
+        VerticalAlignment = VerticalAlignment.Center
+    };
+
+    // ---------------- 窗口 ----------------
+
+    private Control PageWindow()
+    {
+        var panel = Page("窗口", "悬浮主栏的尺寸与位置，改完当场生效。");
+
+        panel.Children.Add(Row("主栏缩放",
+            "0.8 – 1.3，连续可调，主栏按钮和圆角一起缩放。",
+            Slider(0.8, 1.3, _cfg.Scale, v =>
+            {
+                _cfg.Scale = Math.Round(v, 2);
+                _cfg.Save();
+                App.Capsule?.RefreshLayout();
+            })));
+
+        panel.Children.Add(Row("启动时展开收纳栏",
+            "关掉就只有圆球，点一下才展开工具。",
+            Toggle(_cfg.Expanded, on =>
+            {
+                _cfg.Expanded = on;
+                _cfg.Save();
+                App.Capsule?.SetExpanded(on);
+            })));
+
+        panel.Children.Add(Row("重置主栏位置",
+            "主栏被拖到屏幕外或找不到时，放回右侧靠上。",
+            TextButton("重置", () =>
+            {
+                App.Capsule?.ResetCapsulePosition();
+                App.Capsule?.ShowToast("主栏已回到默认位置");
+            })));
+
+        return panel;
+    }
+
+    // ---------------- 高级 ----------------
+
+    private Control PageAdvanced()
+    {
+        var panel = Page("高级", "排障用：配置、日志、诊断信息都在这儿。");
+
+        panel.Children.Add(Row("配置文件", AppPaths.ConfigFile, TextButton("打开目录", () => OpenFolder(AppPaths.Config))));
+
+        panel.Children.Add(Row("日志",
+            "出问题先看这里，每次启动一个 app-YYYYMMDD.log。",
+            TextButton("打开最新日志", () =>
+            {
+                var file = LatestLog();
+                if (file is null) { App.Capsule?.ShowToast("还没有日志文件"); return; }
+                OpenUrl(file);
+            })));
+
+        panel.Children.Add(Row("导出配置到桌面",
+            "把当前 app.json 复制一份到桌面，方便备份或贴给别人排查。",
+            TextButton("导出", () =>
+            {
+                try
+                {
+                    var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    var target = Path.Combine(desktop, $"SmartTeachPen-配置-{DateTime.Now:yyyyMMdd-HHmm}.json");
+                    File.Copy(AppPaths.ConfigFile, target, overwrite: true);
+                    App.Capsule?.ShowToast("配置已导出到桌面");
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("导出配置失败", ex);
+                    App.Capsule?.ShowToast("导出失败，看日志");
+                }
+            })));
+
+        panel.Children.Add(Row("重置全部设置",
+            "恢复出厂配置（不动插件、主题包、截图和名单）。重置后重启才完全生效。",
+            TextButton("重置", async () =>
+            {
+                var ok = await StpDialog.Confirm(this, "重置全部设置",
+                    "会把配置恢复成出厂状态：主题、笔迹、天气、TTS 参数全部回到默认。\n插件、主题包、截图、名单都不会被删。\n重置后建议重启 SmartTeachPen。",
+                    "重置", "取消");
+                if (!ok) return;
+                try
+                {
+                    var fresh = new AppSettings { OobeDone = true };
+                    fresh.Save();
+                    _cfg.Dark = fresh.Dark;
+                    _cfg.Accent = fresh.Accent;
+                    _cfg.Scale = fresh.Scale;
+                    App.ApplyTheme();
+                    App.Capsule?.RefreshLayout();
+                    App.Capsule?.ShowToast("已恢复默认设置，建议重启");
+                    Build();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("重置设置失败", ex);
+                    App.Capsule?.ShowToast("重置失败，看日志");
+                }
+            })));
+
+        var diag = string.Join(Environment.NewLine,
+            $"版本      v{App.Version}",
+            $"通道      Avalonia 12 · .NET 10",
+            $"插件      {App.Plugins.Plugins.Count} 个（已加载 {App.Plugins.Plugins.Count(p => p.Loaded)}）",
+            $"数据目录  {AppPaths.Root}",
+            $"日志目录  {AppPaths.Logs}",
+            $"内存      {GC.GetTotalMemory(false) / 1024 / 1024} MB",
+            $"系统      {Environment.OSVersion.VersionString}");
+
+        panel.Children.Add(Row("诊断信息",
+            "排查时把这些贴出来就够定位了。",
+            BuildDiagPanel(diag)));
+
+        return panel;
+    }
+
+    private Control BuildDiagPanel(string diag)
+    {
+        var export = TextButton("导出到桌面", () =>
+        {
+            try
+            {
+                var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                var path = Path.Combine(desktop, $"SmartTeachPen-诊断-{DateTime.Now:yyyyMMdd-HHmm}.txt");
+                File.WriteAllText(path, diag);
+                OpenUrl(path);
+                App.Capsule?.ShowToast("诊断信息已导出到桌面");
+            }
+            catch (Exception ex)
+            {
+                Log.Error("导出诊断信息失败", ex);
+                App.Capsule?.ShowToast("导出失败，看日志");
+            }
+        });
+        export.HorizontalAlignment = HorizontalAlignment.Left;
+
+        return new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                new TextBox
+                {
+                    Text = diag,
+                    IsReadOnly = true,
+                    AcceptsReturn = true,
+                    FontSize = 11.5,
+                    Width = 340,
+                    Height = 132,
+                    TextWrapping = TextWrapping.NoWrap
+                },
+                export
+            }
+        };
+    }
+
+    private static string? LatestLog()
+    {
+        try
+        {
+            if (!Directory.Exists(AppPaths.Logs)) return null;
+            return Directory.GetFiles(AppPaths.Logs, "*.log")
+                .OrderByDescending(File.GetLastWriteTime)
+                .FirstOrDefault();
+        }
+        catch { return null; }
+    }
+
+
+    // ---------------- 外观：配色 + 笔迹手感 ----------------
+
+    private Control PageAppearance()
+    {
+        var panel = Page("外观", "配色只换色不改布局，笔迹参数改完下一笔就按新参数走。");
+
+        var swatches = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        foreach (var hex in StpTheme.AccentPresets)
+        {
+            var color = StpTheme.Parse(hex, Color.Parse("#4C8DFF"));
+            var dot = new Border
+            {
+                Width = 34,
+                Height = 34,
+                CornerRadius = new CornerRadius(17),
+                Background = StpTheme.Brush(color),
+                BorderThickness = new Thickness(_cfg.Accent.Equals(hex, StringComparison.OrdinalIgnoreCase) ? 3 : 0),
+                BorderBrush = StpTheme.Brush(P.Text),
+                Cursor = new Cursor(StandardCursorType.Hand)
+            };
+            dot.PointerReleased += (_, _) =>
+            {
+                _cfg.Accent = hex;
+                _cfg.Save();
+                App.ApplyTheme();
+            };
+            swatches.Children.Add(dot);
+        }
+
+        panel.Children.Add(Row("主题色", "主栏高亮、设置页强调色都跟着它。", swatches));
+        panel.Children.Add(Row("明暗",
+            "深色适合暗光环境和投影，浅色适合白天。",
+            Toggle(_cfg.Dark, on =>
+            {
+                _cfg.Dark = on;
+                _cfg.Save();
+                App.ApplyTheme();
+            })));
+
+        // ---- 笔迹手感（原「批注」页并到这里）----
+        panel.Children.Add(Ui.Label("笔迹与橡皮", 12, StpTheme.Brush(P.TextMuted)));
+
+        var colors = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var hex in new[] { "#FFFF3B30", "#FFFF9500", "#FFFFCC00", "#FF34C759", "#FF0A84FF", "#FFBF5AF2", "#FFFFFFFF", "#FF1B1B1F" })
+        {
+            var dot = new Border
+            {
+                Width = 26,
+                Height = 26,
+                CornerRadius = new CornerRadius(13),
+                Background = StpTheme.Brush(StpTheme.Parse(hex, Colors.Red)),
+                BorderThickness = new Thickness(_cfg.PenColor.Equals(hex, StringComparison.OrdinalIgnoreCase) ? 3 : 0),
+                BorderBrush = StpTheme.Brush(P.Text),
+                Cursor = new Cursor(StandardCursorType.Hand)
+            };
+            dot.PointerReleased += (_, _) =>
+            {
+                _cfg.PenColor = hex;
+                _cfg.Save();
+                Build();
+            };
+            colors.Children.Add(dot);
+        }
+        panel.Children.Add(Row("笔迹颜色", "白色适合深色课件，红色最显眼。", colors));
+
+        panel.Children.Add(Row("笔宽",
+            "1 – 16，压感开启时实际粗细再按压力缩放。",
+            Slider(1, 16, _cfg.PenWidth, v =>
+            {
+                _cfg.PenWidth = Math.Round(v, 1);
+                _cfg.Save();
+            })));
+
+        panel.Children.Add(Row("压感变宽",
+            "触摸笔按压力改变线宽；鼠标没有压力值，按满宽画。",
+            Toggle(_cfg.Pressure, on => { _cfg.Pressure = on; _cfg.Save(); })));
+
+        panel.Children.Add(Row("笔画平滑",
+            "把手抖的锯齿抹掉，代价是笔迹略微跟手延迟。",
+            Toggle(_cfg.PenSmooth, on => { _cfg.PenSmooth = on; _cfg.Save(); })));
+
+        panel.Children.Add(Row("橡皮大小（面积擦半径）",
+            "8 – 120，圆形面积擦，擦掉整笔。",
+            Slider(8, 120, _cfg.EraserRadius, v =>
+            {
+                _cfg.EraserRadius = Math.Round(v);
+                _cfg.Save();
+            })));
+
+        panel.Children.Add(Row("尺规吸附距离",
+            "笔离直尺边多近就吸附成直线，默认 14。",
+            Slider(4, 40, _cfg.RulerSnap, v =>
+            {
+                _cfg.RulerSnap = Math.Round(v);
+                _cfg.Save();
+            })));
+
+        panel.Children.Add(Row("当前尺规",
+            "也可以在批注模式下点主栏的「尺」按钮三态切换。",
+            Combo(new[] { "关闭", "直尺", "量角器" }, _cfg.RulerMode switch { "line" => 1, "protractor" => 2, _ => 0 }, i =>
+            {
+                _cfg.RulerMode = i switch { 1 => "line", 2 => "protractor", _ => "off" };
+                _cfg.Save();
+                App.Capsule?.ApplyRulerFromConfig();
+            })));
+
+        return panel;
+    }
+
+    private Control PagePlugins()
+    {
+        var panel = Page("插件", $"插件装在 data\\plugins\\ 下，每个插件一个目录：manifest.json + 主 dll。接口版本 {StpApi.Version}。");
+        var list = new StackPanel { Spacing = 8 };
+
+        if (App.Plugins.Plugins.Count == 0)
+        {
+            list.Children.Add(Ui.Label("还没装插件。把插件目录（含 manifest.json）丢进 data\\plugins\\ 后重启主程序即可。",
+                12, StpTheme.Brush(P.TextMuted)));
+        }
+
+        foreach (var plugin in App.Plugins.Plugins)
+        {
+            var status = plugin.Loaded ? "已加载" : $"加载失败：{plugin.Error}";
+            var row = new StackPanel { Spacing = 3 };
+            row.Children.Add(new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children =
+                {
+                    Ui.Label(plugin.Manifest.Name, 13, StpTheme.Brush(P.Text), FontWeight.SemiBold),
+                    Ui.Label($"v{plugin.Manifest.Version}", 11, StpTheme.Brush(P.TextMuted)),
+                    new Border
+                    {
+                        CornerRadius = new CornerRadius(6),
+                        Background = StpTheme.Brush(plugin.Loaded ? P.AccentSoft : StpTheme.WithAlpha(Color.Parse("#FF3B30"), 0x33)),
+                        Padding = new Thickness(6, 1),
+                        Child = Ui.Label(status, 11, StpTheme.Brush(plugin.Loaded ? P.Accent : Color.Parse("#E53935")))
+                    }
+                }
+            });
+            if (!string.IsNullOrWhiteSpace(plugin.Manifest.Description))
+                row.Children.Add(Ui.Label(plugin.Manifest.Description, 12, StpTheme.Brush(P.TextMuted)));
+            list.Children.Add(Ui.Card(row, 12, P, 12));
+        }
+
+        panel.Children.Add(list);
+        panel.Children.Add(Row("插件目录", AppPaths.Plugins, TextButton("打开", () =>
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppPaths.Plugins) { UseShellExecute = true }); }
+            catch (Exception ex) { Log.Error("打开插件目录失败", ex); }
+        })));
+
+        return panel;
+    }
+
+    private Control PageThemes()
+    {
+        var panel = Page("主题", "主题包扩展名 .stptm，放 data\\themes\\ 或从设置导入（导入功能在阶段二接上）。");
+        var files = Directory.Exists(AppPaths.Themes) ? Directory.GetFiles(AppPaths.Themes, "*.stptm") : Array.Empty<string>();
+
+        if (files.Length == 0)
+            panel.Children.Add(Ui.Label("data\\themes 里还没有主题包。", 12, StpTheme.Brush(P.TextMuted)));
+        else
+            foreach (var f in files)
+                panel.Children.Add(Ui.Card(Ui.Label(Path.GetFileNameWithoutExtension(f), 12, StpTheme.Brush(P.Text)), 12, P, 10));
+
+        panel.Children.Add(Row("导入主题包", "选一个 .stptm（JSON：name / accent / dark），导入即套用强调色。",
+            TextButton("导入", async () =>
+            {
+                var files = await StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+                {
+                    Title = "选择主题包",
+                    AllowMultiple = false,
+                    FileTypeFilter = new[] { new Avalonia.Platform.Storage.FilePickerFileType("STP 主题包") { Patterns = new[] { "*.stptm", "*.json" } } }
+                });
+                var path = files.FirstOrDefault()?.TryGetLocalPath();
+                if (string.IsNullOrEmpty(path)) return;
+                try
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("accent", out var accent) && accent.GetString() is { } hex)
+                        _cfg.Accent = hex;
+                    if (root.TryGetProperty("dark", out var dark))
+                        _cfg.Dark = dark.ValueKind == System.Text.Json.JsonValueKind.True;
+                    _cfg.ThemePackPath = path;
+                    _cfg.Save();
+                    Directory.CreateDirectory(AppPaths.Themes);
+                    File.Copy(path, Path.Combine(AppPaths.Themes, Path.GetFileName(path)), overwrite: true);
+                    App.ApplyTheme();
+                    App.Capsule?.ShowToast("主题包已应用");
+                    Build();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("导入主题包失败", ex);
+                    App.Capsule?.ShowToast("主题包格式不对");
+                }
+            })));
+
+        panel.Children.Add(Row("打开主题目录", AppPaths.Themes, TextButton("打开", () =>
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppPaths.Themes) { UseShellExecute = true }); }
+            catch (Exception ex) { Log.Error("打开主题目录失败", ex); }
+        })));
+
+        return panel;
+    }
+
+    private Control PageAbout()
+    {
+        var panel = new StackPanel { Spacing = 12 };
+
+        // ---- 大 logo + 软件名 + 版本 + 一排快捷链接（照 1.0 那版关于页的骨架）----
+        var logo = new Border
+        {
+            Width = 78,
+            Height = 78,
+            CornerRadius = new CornerRadius(18),
+            Background = StpTheme.Brush(P.AccentSoft),
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = new Image { Source = AppIcons.Mark, Width = 54, Height = 54, Stretch = Stretch.Uniform }
+        };
+
+        var names = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        names.Children.Add(Ui.Label("SmartTeachPen for Windows", 24, StpTheme.Brush(P.Text), FontWeight.Bold));
+        names.Children.Add(Ui.Label($"{App.Version} 阿尼尔娜 Anirna · Avalonia 重写线（预览版）", 12.5, StpTheme.Brush(P.Text)));
+
+        var copy = new TextBlock
+        {
+            Text = "Copyright (c) 2026 HelloBang-Dev · GPL-3.0",
+            FontSize = 11.5,
+            FontFamily = Ui.TextFont,
+            Foreground = StpTheme.Brush(P.TextMuted)
+        };
+        names.Children.Add(copy);
+
+        var chips = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        chips.Children.Add(AboutChip("GitHub 仓库", () => OpenUrl("https://github.com/HelloBang-Dev/SmartTeachPen")));
+        chips.Children.Add(AboutChip("问题反馈", () => OpenUrl("https://github.com/HelloBang-Dev/SmartTeachPen/issues")));
+        chips.Children.Add(AboutChip("开源许可", ShowLicense, true));
+        names.Children.Add(chips);
+
+        var hero = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        hero.Children.Add(logo);
+        hero.Children.Add(names);
+        Grid.SetColumn(names, 1);
+        names.Margin = new Thickness(16, 0, 0, 0);
+        panel.Children.Add(hero);
+
+        // ---- 关于本应用 ----
+        panel.Children.Add(AboutSection("关于本应用"));
+        panel.Children.Add(Wrap("SmartTeachPen 是一款面向教学大屏的屏幕批注工具：竖式胶囊主栏一点就展开，批注层写画都在最上面，" +
+            "点名单、尺规、定格、穿透都收在主栏里；顶栏看板由 SmartTeachIsland 提供，可显示时钟、天气与课程表。" +
+            "插件体系对标 ClassIsland，既能装 SmartTeachPen 原生插件（.stpspi），也能跑 ClassIsland 插件包（.cipx），不用另装 ClassIsland。"));
+
+        // ---- 鸣谢 ----
+        panel.Children.Add(AboutSection("鸣谢"));
+        panel.Children.Add(Ui.Label("贡献人员", 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        panel.Children.Add(Bullet("HelloBang-Dev", "设计、开发与维护。"));
+        panel.Children.Add(Ui.Label("第三方组件与素材", 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        panel.Children.Add(Bullet("HarmonyOS Sans", "界面字体，来自华为。", "https://developer.huawei.com/consumer/cn/"));
+        panel.Children.Add(Bullet("Inkeys", "批注内核参考其公开实现（GPL-3.0），界面与交互由 SmartTeachPen 自行实现。", "https://www.inkeys.top/"));
+        panel.Children.Add(Bullet("ClassIsland", "插件体系、设置页结构与提醒接口的参考实现（GPL-3.0）。", "https://github.com/ClassIsland/ClassIsland"));
+        panel.Children.Add(Bullet("小米天气 API 文档", "天气字段与图标对照。", "https://zhuti.designer.xiaomi.com/docs/blog/weatherApi.html"));
+        panel.Children.Add(Bullet("Avalonia · FluentAvaloniaUI", "UI 框架与控件库（MIT）。"));
+
+        panel.Children.Add(Ui.Label("SmartTeachPen 以 GPL-3.0 发布，可自由使用、修改与分发；分发衍生作品时请保留版权声明并同样开源。",
+            11.5, StpTheme.Brush(P.TextMuted)));
+
+        return panel;
+    }
+
+    private TextBlock AboutSection(string text) => new()
+    {
+        Text = text,
+        FontSize = 15,
+        FontWeight = FontWeight.SemiBold,
+        FontFamily = Ui.TextFont,
+        Foreground = StpTheme.Brush(P.Text),
+        Margin = new Thickness(0, 8, 0, 0)
+    };
+
+    private TextBlock Wrap(string text) => new()
+    {
+        Text = text,
+        FontSize = 12.5,
+        FontFamily = Ui.TextFont,
+        Foreground = StpTheme.Brush(P.Text),
+        TextWrapping = TextWrapping.Wrap,
+        LineHeight = 21
+    };
+
+    /// <summary>关于页头那排小胶囊：默认用主题色，强调项（开源许可）用图标青色。</summary>
+    private Control AboutChip(string text, Action click, bool link = false)
+    {
+        var ink = link ? P.Link : P.Accent;
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = StpTheme.Brush(StpTheme.WithAlpha(ink, P.Dark ? (byte)0x2E : (byte)0x1F)),
+            Padding = new Thickness(11, 5),
+            Margin = new Thickness(0, 0, 6, 0),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = Ui.Label(text, 12, StpTheme.Brush(ink), FontWeight.SemiBold)
+        };
+        border.PointerReleased += (_, _) => click();
+        return border;
+    }
+
+    /// <summary>鸣谢里的圆点条目：主名称 + 说明，可带一个网址。</summary>
+    private Control Bullet(string name, string desc, string? url = null)
+    {
+        var dot = new Border
+        {
+            Width = 5,
+            Height = 5,
+            CornerRadius = new CornerRadius(3),
+            Background = StpTheme.Brush(P.TextMuted),
+            Margin = new Thickness(6, 8, 10, 0),
+            VerticalAlignment = VerticalAlignment.Top
+        };
+
+        var text = new WrapPanel { Orientation = Orientation.Horizontal };
+        text.Children.Add(Ui.Label(name, 12.5, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        text.Children.Add(Ui.Label("  " + desc, 12, StpTheme.Brush(P.TextMuted)));
+        if (!string.IsNullOrEmpty(url))
+        {
+            var link = new HyperlinkButton
+            {
+                Content = "查看",
+                FontSize = 11.5,
+                Padding = new Thickness(6, 0),
+                Foreground = StpTheme.Brush(P.Link),
+                Cursor = new Cursor(StandardCursorType.Hand)
+            };
+            link.Click += (_, _) => OpenUrl(url!);
+            text.Children.Add(link);
+        }
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(dot);
+        row.Children.Add(text);
+        return row;
+    }
+
+    /// <summary>开源许可：离线说明，不联网也能看。</summary>
+    private void ShowLicense()
+    {
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(Wrap("SmartTeachPen 以 GNU General Public License v3.0 发布（GPL-3.0）。"));
+        body.Children.Add(Wrap("要点：可以自由运行、学习、修改与再分发本软件；分发修改后的版本时，必须同样以 GPL-3.0 开放源代码，并保留原始版权声明与免责声明；" +
+            "本软件不提供任何担保。完整条款以仓库里的 LICENSE 文件为准。"));
+        body.Children.Add(Wrap("仓库：https://github.com/HelloBang-Dev/SmartTeachPen"));
+        _ = StpDialog.Info(this, "开源许可", body, "我知道了");
+    }
+
+
+    private Control PageReminder()
+    {
+        var panel = Page("提醒", "随机点名与语音播报，抽到谁就念谁。");
+
+        panel.Children.Add(Row("打开点名",
+            "名单、抽取、TTS 都在那个窗口里。",
+            TextButton("打开", () => App.Capsule?.OpenRollCall())));
+
+        panel.Children.Add(Row("名单文件",
+            string.IsNullOrWhiteSpace(_cfg.RollCallListPath) ? "还没导入，可在点名窗口里导入 txt / csv。" : _cfg.RollCallListPath,
+            TextButton("选择", async () =>
+            {
+                var files = await StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+                {
+                    Title = "选择名单",
+                    AllowMultiple = false,
+                    FileTypeFilter = new[] { new Avalonia.Platform.Storage.FilePickerFileType("文本名单") { Patterns = new[] { "*.txt", "*.csv" } } }
+                });
+                var path = files.FirstOrDefault()?.TryGetLocalPath();
+                if (string.IsNullOrEmpty(path)) return;
+                _cfg.RollCallListPath = path;
+                _cfg.Save();
+                Build();
+            })));
+
+        panel.Children.Add(Row("播报开关", "抽到后念名字。", Toggle(_cfg.TtsEnabled, on =>
+        {
+            _cfg.TtsEnabled = on;
+            _cfg.Save();
+        })));
+
+        // 引擎：Edge 在线语音（默认，好听）/ 系统 SAPI（离线兜底）
+        var engines = new[] { "Edge 在线语音（推荐）", "系统语音 SAPI（离线）" };
+        panel.Children.Add(Row("语音引擎",
+            "Edge 用的是微软 Edge「大声朗读」那套在线神经语音，要联网；断网会自动退回系统语音。",
+            Combo(engines, _cfg.TtsEngine == "sapi" ? 1 : 0, i =>
+            {
+                _cfg.TtsEngine = i == 0 ? "edge" : "sapi";
+                // 换引擎时把旧引擎的声音名清掉，免得不匹配
+                _cfg.TtsVoice = "";
+                _cfg.Save();
+                Build();
+            })));
+
+        var voices = Tts.Voices();
+        panel.Children.Add(Row("语音",
+            _cfg.TtsEngine == "edge"
+                ? "微软神经语音，晓晓最自然；带口音的几位（东北 / 陕西）点名挺有气氛。"
+                : "本机装的 SAPI 语音，中文的一般带 Huihui / Kangkang / Xiaoxiao。",
+            new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children =
+                {
+                    Combo(voices.ToArray(), Math.Max(0, voices.IndexOf(_cfg.TtsVoice)), i =>
+                    {
+                        _cfg.TtsVoice = voices[i];
+                        _cfg.Save();
+                        Tts.Speak($"{_cfg.TtsPrefix}张三{_cfg.TtsSuffix}", (int)_cfg.TtsRate, _cfg.TtsVoice);
+                    }),
+                    TextButton("试听", () =>
+                        Tts.Speak($"{_cfg.TtsPrefix}张三{_cfg.TtsSuffix}", (int)_cfg.TtsRate, _cfg.TtsVoice))
+                }
+            }));
+
+        panel.Children.Add(Row("播报前缀 / 后缀", "默认「请」+ 姓名 +「同学回答」，留空就只念姓名。",
+            new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children = { TextBoxOf(_cfg.TtsPrefix, v => { _cfg.TtsPrefix = v; _cfg.Save(); }, 110),
+                             TextBoxOf(_cfg.TtsSuffix, v => { _cfg.TtsSuffix = v; _cfg.Save(); }, 170) }
+            }));
+
+        panel.Children.Add(Row("语速", "-6 慢 … +6 快。", Slider(-6, 6, _cfg.TtsRate, v =>
+        {
+            _cfg.TtsRate = Math.Round(v);
+            _cfg.Save();
+        })));
+
+        panel.Children.Add(Row("一轮内不重复", "抽过的人这一轮不再抽，抽完提示。",
+            Toggle(_cfg.RollCallNoRepeat, on => { _cfg.RollCallNoRepeat = on; _cfg.Save(); })));
+
+        return panel;
+    }
+
+    private Control PageWeather()
+    {
+        var panel = Page("天气", "数据来自小米天气（跟手机天气同一个源），拿不到时退回 Open-Meteo；缓存写到 data\\weather.json，STI 看板读这份。");
+
+        panel.Children.Add(Row("在看板显示天气", "关掉后 STI 不再显示天气块，但缓存仍会更新。",
+            Toggle(_cfg.WeatherEnabled, on =>
+            {
+                _cfg.WeatherEnabled = on;
+                _cfg.Save();
+            })));
+
+        panel.Children.Add(Row("城市", "写中文城市名，例如 铜仁 / 贵阳 / 北京。",
+            TextBoxOf(_cfg.WeatherCity, v => { _cfg.WeatherCity = v; _cfg.Save(); }, 160)));
+
+        panel.Children.Add(Row("刷新间隔（分钟）", "5 – 720，默认 30。",
+            Slider(5, 720, _cfg.WeatherRefreshMinutes, v =>
+            {
+                _cfg.WeatherRefreshMinutes = (int)Math.Round(v / 5) * 5;
+                _cfg.Save();
+            })));
+
+        var status = Ui.Label(DescribeWeather(), 12, StpTheme.Brush(P.TextMuted));
+        panel.Children.Add(Row("立即刷新", "拉一次马上看结果；失败会写日志。",
+            new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    status,
+                    TextButton("刷新", async () =>
+                    {
+                        status.Text = "拉取中…";
+                        var data = await WeatherService.RefreshAsync(_cfg.WeatherCity);
+                        status.Text = data is null
+                            ? "拉取失败，看日志"
+                            : $"{data.City} {data.Temp:0}℃ {data.Text}（{(data.Source == "xiaomi" ? "小米天气" : "Open-Meteo")} · {data.Updated:HH:mm}）";
+                        App.Capsule?.ShowToast(data is null ? "天气没拉到，过会儿再试" : $"天气：{data.City} {data.Temp:0}℃ {data.Text}");
+                    })
+                }
+            }));
+
+        return panel;
+    }
+
+    private static string DescribeWeather()
+    {
+        var data = WeatherService.Latest;
+        if (data is null) return "还没有天气缓存";
+        var src = string.IsNullOrEmpty(data.Source) ? "" : data.Source == "xiaomi" ? " · 小米天气" : " · Open-Meteo";
+        return $"{data.City} {data.Temp:0}℃ {data.Text}（{data.Updated:HH:mm}{src}）";
+    }
+
+    private Control PageStorage()
+    {
+        var panel = Page("存储", "所有可变数据都在 %LOCALAPPDATA%\\SmartTeachPen，exe 目录只读。");
+
+        panel.Children.Add(Row("数据根目录", AppPaths.Root, TextButton("打开", () => OpenFolder(AppPaths.Root))));
+        panel.Children.Add(Row("截图目录", _cfg.ScreenshotDir, TextButton("打开", () => OpenFolder(_cfg.ScreenshotDir))));
+        panel.Children.Add(Row("插件目录", AppPaths.Plugins, TextButton("打开", () => OpenFolder(AppPaths.Plugins))));
+        panel.Children.Add(Row("主题目录", AppPaths.Themes, TextButton("打开", () => OpenFolder(AppPaths.Themes))));
+        panel.Children.Add(Row("配置文件", AppPaths.ConfigFile, TextButton("打开", () => OpenFolder(AppPaths.Config))));
+
+        panel.Children.Add(Row("占用空间", $"当前数据目录 {DirSize(AppPaths.Root)} MB。",
+            new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children =
+                {
+                    TextButton("清理日志", () =>
+                    {
+                        TryDelete(AppPaths.Logs, "*.log");
+                        App.Capsule?.ShowToast("日志已清理");
+                        Build();
+                    }),
+                    TextButton("清理截图", () =>
+                    {
+                        TryDelete(AppPaths.Screenshots, "*.png");
+                        App.Capsule?.ShowToast("截图已清理");
+                        Build();
+                    })
+                }
+            }));
+
+        return panel;
+    }
+
+    private Control PagePrivacy()
+    {
+        var panel = Page("隐私", "本地优先：不注册、不上传、不埋点。");
+
+        var notes = new StackPanel { Spacing = 6 };
+        notes.Children.Add(Ui.Label("· 配置、日志、截图、名单都只写在本机 %LOCALAPPDATA%\\SmartTeachPen。", 12, StpTheme.Brush(P.Text)));
+        notes.Children.Add(Ui.Label("· 联网只发生在两件事：拉天气（Open-Meteo，带城市名）、检查更新（GitHub API）。", 12, StpTheme.Brush(P.Text)));
+        notes.Children.Add(Ui.Label("· 不收集使用行为，不上传名单与截图。", 12, StpTheme.Brush(P.Text)));
+        notes.Children.Add(Ui.Label("· 清空本机数据 = 删掉数据目录，配置、插件、主题、截图一起没。", 12, StpTheme.Brush(P.TextMuted)));
+        panel.Children.Add(Ui.Card(notes, 12, P));
+
+        panel.Children.Add(Row("清空本机数据",
+            "只删 data 与 config 里的内容，不删 exe 本身。删完需要重启。",
+            TextButton("清空", () =>
+            {
+                TryDelete(AppPaths.Logs, "*");
+                TryDelete(AppPaths.Annotation, "*");
+                TryDelete(AppPaths.Screenshots, "*");
+                App.Capsule?.ShowToast("已清空日志 / 批注缓存 / 截图");
+            })));
+
+        return panel;
+    }
+
+    private Control PageUpdate()
+    {
+        var panel = Page("更新", "检查 GitHub 上最新的 release，和本地版本比。");
+        var result = Ui.Label("还没检查。", 12, StpTheme.Brush(P.TextMuted));
+
+        panel.Children.Add(Row("当前版本", $"v{App.Version} · Avalonia 重写线", Ui.Label("", 1, Brushes.Transparent)));
+
+        panel.Children.Add(Row("检查更新", "点一下就去 GitHub 拉最新 tag。",
+            new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    result,
+                    TextButton("检查", async () =>
+                    {
+                        result.Text = "检查中…";
+                        var r = await UpdateCheck.CheckAsync();
+                        if (r.Error is not null) { result.Text = "检查失败：" + r.Error; return; }
+                        result.Text = r.HasNew ? $"有新版 v{r.Latest}，去 GitHub 下载" : "已经是最新";
+                        if (r.HasNew && !string.IsNullOrEmpty(r.Url)) OpenUrl(r.Url);
+                    })
+                }
+            }));
+
+        panel.Children.Add(Row("开机时自动检查", "启动后静默查一次，有新版只弹一行提示。",
+            Toggle(_cfg.CheckUpdateOnStart, on => { _cfg.CheckUpdateOnStart = on; _cfg.Save(); })));
+
+        panel.Children.Add(Row("发布页", "https://github.com/HelloBang-Dev/SmartTeachPen/releases",
+            TextButton("打开", () => OpenUrl("https://github.com/HelloBang-Dev/SmartTeachPen/releases"))));
+
+        return panel;
+    }
+
+
+    // ---------------- 小零件 ----------------
+
+    private StackPanel Page(string title, string subtitle)
+    {
+        var panel = new StackPanel { Spacing = 12 };
+        panel.Children.Add(Ui.Label(title, 20, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        panel.Children.Add(Ui.Label(subtitle, 12, StpTheme.Brush(P.TextMuted)));
+        return panel;
+    }
+
+    /// <summary>关于页的链接行：网址本身画成超链接，用图标青色（已按深浅背景校正对比度），点一下就开浏览器。</summary>
+    private Control LinkRow(string title, string url)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var left = new StackPanel { Spacing = 2 };
+        left.Children.Add(Ui.Label(title, 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+
+        var link = new HyperlinkButton
+        {
+            Content = url,
+            Padding = new Thickness(0, 1),
+            FontSize = 11.5,
+            Foreground = StpTheme.Brush(P.Link),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = new Cursor(StandardCursorType.Hand)
+        };
+        link.Click += (_, _) => OpenUrl(url);
+        ToolTip.SetTip(link, url);
+        left.Children.Add(link);
+
+        grid.Children.Add(left);
+        var open = LinkButton("打开", url);
+        open.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(open);
+        Grid.SetColumn(open, 1);
+        return Ui.Card(grid, 12, P, 14);
+    }
+
+    private Control Row(string title, string desc, Control right)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var left = new StackPanel { Spacing = 2 };
+        left.Children.Add(Ui.Label(title, 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        left.Children.Add(Ui.Label(desc, 11.5, StpTheme.Brush(P.TextMuted)));
+        grid.Children.Add(left);
+        right.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(right);
+        Grid.SetColumn(right, 1);
+        return Ui.Card(grid, 12, P, 14);
+    }
+
+    private Control Toggle(bool value, Action<bool> onChange)
+    {
+        var sw = new ToggleSwitch { IsChecked = value, OnContent = null, OffContent = null, MinWidth = 0 };
+        sw.IsCheckedChanged += (_, _) => onChange(sw.IsChecked == true);
+        return sw;
+    }
+
+    private Control Slider(double min, double max, double value, Action<double> onChange)
+    {
+        var slider = new Slider
+        {
+            Minimum = min,
+            Maximum = max,
+            Value = value,
+            Width = 210,
+            TickFrequency = 0.05,
+            IsSnapToTickEnabled = true
+        };
+        slider.ValueChanged += (_, e) =>
+        {
+            if (Math.Abs(e.NewValue - value) < 0.001) return;
+            value = e.NewValue;
+            onChange(e.NewValue);
+        };
+        return slider;
+    }
+
+    /// <summary>超链接按钮：底色和文字都用图标青色（已按背景校正），深/浅模式都看得清。</summary>
+    private Control LinkButton(string text, string url)
+    {
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = StpTheme.Brush(StpTheme.WithAlpha(P.Link, P.Dark ? (byte)0x2E : (byte)0x1F)),
+            Padding = new Thickness(12, 6),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = Ui.Label(text, 12, StpTheme.Brush(P.Link), FontWeight.SemiBold)
+        };
+        border.PointerReleased += (_, _) => OpenUrl(url);
+        return border;
+    }
+
+    private Control TextButton(string text, Action click)
+    {
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = StpTheme.Brush(P.AccentSoft),
+            Padding = new Thickness(12, 6),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = Ui.Label(text, 12, StpTheme.Brush(P.Accent), FontWeight.SemiBold)
+        };
+        border.PointerReleased += (_, _) => click();
+        return border;
+    }
+
+    private Control Combo(string[] items, int selected, Action<int> onChange)
+    {
+        var combo = new ComboBox { ItemsSource = items, Width = 200, SelectedIndex = Math.Clamp(selected, 0, Math.Max(0, items.Length - 1)) };
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedIndex >= 0) onChange(combo.SelectedIndex);
+        };
+        return combo;
+    }
+
+    private Control TextBoxOf(string value, Action<string> onChange, double width)
+    {
+        var box = new TextBox { Text = value, Width = width };
+        box.TextChanged += (_, _) => onChange(box.Text ?? "");
+        return box;
+    }
+
+    private static void Detach(Control control)
+    {
+        switch (control.Parent)
+        {
+            case ContentControl cc: cc.Content = null; break;
+            case Decorator d: d.Child = null; break;
+            case Panel p: p.Children.Remove(control); break;
+        }
+    }
+
+    private static void OpenFolder(string path)
+    {
+        try
+        {
+            Directory.CreateDirectory(path);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex) { Log.Error("打开目录失败", ex); }
+    }
+
+    private static string DirSize(string path)
+    {
+        try
+        {
+            if (!Directory.Exists(path)) return "0";
+            var bytes = Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories).Sum(f =>
+            {
+                try { return new FileInfo(f).Length; } catch { return 0; }
+            });
+            return (bytes / 1024.0 / 1024.0).ToString("0.0");
+        }
+        catch { return "?"; }
+    }
+
+    private static void TryDelete(string dir, string pattern)
+    {
+        try
+        {
+            if (!Directory.Exists(dir)) return;
+            foreach (var f in Directory.EnumerateFiles(dir, pattern, SearchOption.TopDirectoryOnly))
+                File.Delete(f);
+        }
+        catch (Exception ex) { Log.Error("清理失败", ex); }
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex) { Log.Error("打开链接失败", ex); }
+    }
+}
+
+
+
+
+
+
+

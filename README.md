@@ -1,70 +1,115 @@
-# SmartTeachPen
+# SmartTeachPen（Avalonia 重写线）
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Assets/Applogo/white.png">
-    <img src="Assets/logo.png" width="144" alt="SmartTeachPen Logo">
-  </picture>
-</p>
+面向课堂大屏的 Windows 悬浮批注与课堂联动工具。这一版是**底层重写**：不再在 WPF 老代码上打补丁，
+主程序和插件全部用 **Avalonia 12 + .NET 10** 重写，用 **Visual Studio 2026** 开发，功能和交互对齐 inkeys，代码自研。
 
-<p align="center">
-  <strong>面向课堂大屏的轻量级批注工具</strong>
-</p>
+旧的 WPF 工程整包移到了 `_legacy_wpf\`（约 9.3 GB，含发布产物、CI 各代源码与内核），只作参考和回滚，不再参与新构建。
 
-<p align="center">
-  <a href="https://github.com/HelloBang-Dev/SmartTeachPen/releases">
-    <img src="https://img.shields.io/github/v/release/HelloBang-Dev/SmartTeachPen" alt="Release">
-  </a>
-  <a href="https://github.com/HelloBang-Dev/SmartTeachPen/blob/main/LICENSE">
-    <img src="https://img.shields.io/github/license/HelloBang-Dev/SmartTeachPen" alt="License">
-  </a>
-  <a href="https://github.com/HelloBang-Dev/SmartTeachPen/issues">
-    <img src="https://img.shields.io/github/issues/HelloBang-Dev/SmartTeachPen" alt="Issues">
-  </a>
-  <a href="https://github.com/HelloBang-Dev/SmartTeachPen/stargazers">
-    <img src="https://img.shields.io/github/stars/HelloBang-Dev/SmartTeachPen" alt="Stars">
-  </a>
-</p>
+- 仓库：<https://github.com/HelloBang-Dev/SmartTeachPen>
+- 问题反馈：<https://github.com/HelloBang-Dev/SmartTeachPen/issues>
+- 当前版本：1.1.0（Avalonia 重写线，阶段 1）
+- 许可：GPL-3.0
 
-SmartTeachPen 是一款适用于班级大屏的屏幕批注工具，可帮助教师在课件、网页、PDF、视频等任意内容上快速书写、圈画和标注，提高课堂讲解效率。项目采用轻量化设计，兼顾低配教学设备的流畅运行。
+## 目录约定
 
-## 功能特性
+```
+F:\SmartTeachPen\            ← 应用主体（就是本文件夹）
+├─ SmartTeachPen.slnx        VS2026 解决方案（直接双击打开）
+├─ SmartTeachPen.App\        主程序：悬浮主栏、批注层、托盘、设置、插件加载器
+├─ SmartTeachPen.Sdk\        插件契约（插件只许引用它，不许碰主程序内部类型）
+├─ preview\                  出图截图
+└─ _legacy_wpf\              旧 WPF 工程（只读参考）
 
-- 悬浮式批注胶囊，支持拖拽、展开与收纳
-- 多颜色画笔、压感笔刷、触屏橡皮与面积擦除
-- 尺规工具、图形绘制、画面定格与屏幕穿透
-- 课堂点名、名单导入与语音朗读
-- 天气组件、主题切换及个性化设置
-- 所有设置项即时生效
-- 支持 Windows 教学大屏与触控设备
+F:\SmartTeachIsland\         ← 插件各自一个独立文件夹 + 独立工程
+F:\CiTong\
+F:\SmartTeachTool\           阶段 5
+F:\SmartTeachPPT\            阶段 5
+F:\STIA\                     阶段 5
+F:\STW\                      阶段 5
+```
 
-## 快速开始
+插件不塞进主程序目录：每个插件是独立工程，通过 `ProjectReference` 引用
+`F:\SmartTeachPen\SmartTeachPen.Sdk\SmartTeachPen.Sdk.csproj`，编完自动部署到
+`%LOCALAPPDATA%\SmartTeachPen\data\plugins\<插件Id>\`。
 
-### 系统要求
+## 怎么编
 
-- Windows 10/11
-- 支持触控或鼠标操作
-- 建议内存：4 GB 及以上；低配置设备也可尝试运行
+```powershell
+# 主程序
+cd F:\SmartTeachPen
+dotnet build SmartTeachPen.App\SmartTeachPen.App.csproj -c Release
 
-### 下载使用
+# 插件（每个插件目录各自编）
+cd F:\SmartTeachIsland
+dotnet build -c Release
+```
 
-1. 前往 [Releases](https://github.com/HelloBang-Dev/SmartTeachPen/releases) 下载最新版本。
-2. 解压或运行安装程序。
-3. 启动 SmartTeachPen，在设置中调整画笔、主题、点名、天气等选项。
-4. 打开课件或其他教学内容，即可开始批注。
+VS2026 打开 `F:\SmartTeachPen\SmartTeachPen.slnx`；插件工程单独打开各自文件夹。
 
-## 从源码构建
+运行数据统一在 `%LOCALAPPDATA%\SmartTeachPen\`：
 
-### 环境要求
+| 路径 | 放什么 |
+| --- | --- |
+| `data\plugins\<插件Id>\` | 插件（manifest.json + 主 dll + 资源 + 插件自己的 data） |
+| `data\themes\` | 主题包 `.stptm` |
+| `data\ciplugins\` | CI 插件包 `.cipx` |
+| `config\app.json` | 配置 |
+| `logs\app-yyyyMMdd.log` | 日志 |
 
-- .NET 8 SDK
-- Windows 操作系统
-- Visual Studio 2022 或 Visual Studio 2026
+## 现在能用的（阶段 1）
 
-### 构建步骤
+- **悬浮主栏**：竖式胶囊、按住拖动、单击收展、位置自动夹回可视区、缩放 0.8–1.3、深浅色 + 6 套强调色
+- **批注层**：全屏透明、笔迹自绘（不靠 Shape 堆节点）、橡皮整笔命中删除、撤销、清屏留快照可撤销、Esc 退出
+- **托盘**：显示/隐藏主栏、主题（浅/深）、设置、重启、退出；功能入口一律不进托盘
+- **设置窗**：自绘标题栏 + 分组导航（基本 / 外观 / 插件 / 主题 / 关于 / 迁移进度），插件可往导航里加页
+- **插件系统**：独立 `AssemblyLoadContext` 加载、Avalonia 与契约由宿主共享、manifest 校验接口版本
+- **基础设施**：配置持久化、单实例（重复启动会叫出已有实例的设置窗）、日志、SAPI 播报
 
-```bash
-git clone https://github.com/HelloBang-Dev/SmartTeachPen.git
-cd SmartTeachPen
-dotnet restore
-dotnet build
+已迁好的插件：
+
+- **SmartTeachIsland 2.0.0**（`F:\SmartTeachIsland`）：顶栏时钟组件（课程表、天气按同一套组件接口继续加）
+- **CiTong 2.0.0**（`F:\CiTong`）：`.cipx` 目录管理与清单识别；原生 CI 内核在阶段 4 接入
+
+## 插件契约（`SmartTeachPen.Sdk`，接口版本 2.0）
+
+```csharp
+public interface IStpPlugin            // 必选：OnLoad(IStpHost) / OnUnload()
+public interface IStpSettingsPlugin    // 往设置窗加页，返回 Avalonia Control
+public interface IStpCapsulePlugin     // 往主栏加按钮
+public interface IStpOverlayPlugin     // 往屏幕上加自己画的一块（看板 / 时钟 / 课表）
+```
+
+`IStpHost` 只给最小能力：版本、插件自己的 data 目录、STP data 目录、深浅色、Toast、TTS 播报、切主题、强调色。
+插件拿不到主程序内部类型，主程序改内部实现不影响插件。
+
+## 为什么换成 Avalonia
+
+1. **CI 插件能真接上。** ClassIsland 2.x 本身就是 Avalonia 应用，插件交出来的 UI 就是 Avalonia 控件；
+   宿主也是 Avalonia，就能把 CI 插件的设置页直接嵌进我们的设置窗，不用再开 WPF 桥窗口、不用把 CI 再跑一遍。
+2. **一套 UI 两端可跑。** 以后要 Linux / 国产化终端，不用重写界面层。
+3. **自绘场景可控。** 批注、看板这类自绘多的场景，Avalonia 的合成渲染比 WPF 的保留式渲染更好压帧率。
+
+## 阶段计划
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| 1 | 主体壳、主栏、批注（笔/橡皮/撤销/清屏）、托盘、设置、配置、插件加载器、契约 2.0 | 已完成 |
+| 2 | 批注补全：定格、穿透、压感、面积擦大小、尺规、截图；收纳栏完整交互 | 待做 |
+| 3 | 点名（名单导入 + TTS 前后文）、天气、课表看板 | 待做 |
+| 4 | CI通：Avalonia 原生 CI 内核，直接加载 `.cipx`，CI 设置页嵌进 STP 设置 | 待做（`.cipx` 管理已就位） |
+| 5 | 插件全家桶迁到 `F:\<插件名>`、市场、更新、`.stpspi` 打包 | 待做（STI / CiTong 已迁） |
+
+## 系统要求
+
+| 项目 | 要求 |
+| --- | --- |
+| 系统 | Windows 10 2004+ / 11（x64） |
+| 运行时 | .NET 10（开发机有 SDK 即可） |
+| 触控 | 鼠标、触摸屏、手写笔（压感在阶段 2） |
+
+## 致谢
+
+- [inkeys](https://www.inkeys.top/)：批注交互的参考对象
+- [ClassIsland](https://github.com/ClassIsland/ClassIsland)：插件体系、看板与提醒渲染的灵感来源
+- [HarmonyOS Sans](https://developer.huawei.com/consumer/cn/)：界面字体
+- 小米天气：天气数据来源（阶段 3 接入）

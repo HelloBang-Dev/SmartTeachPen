@@ -1,0 +1,247 @@
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Styling;
+using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
+
+namespace SmartTeachPen.App;
+
+public sealed class App : Application
+{
+    public static AppSettings Settings { get; private set; } = new();
+    public static MainWindow? Capsule { get; private set; }
+    public static TrayHost? Tray { get; private set; }
+    public static PluginService Plugins { get; private set; } = null!;
+
+    private static Mutex? _mutex;
+    private static EventWaitHandle? _activate;
+    private static Thread? _activateThread;
+    private static DispatcherTimer? _weatherTimer;
+    private static OobeWindow? _oobe;
+    private static FluentAvalonia.Styling.FluentAvaloniaTheme? _fluent;
+
+    public override void Initialize()
+    {
+        RequestedThemeVariant = ThemeVariant.Light;
+        // 用 FluentAvalonia 接管控件主题（影子、圆角、强调色都和 Win11/ClassIsland 一路），
+        // 自绘的胶囊和批注画布仍然走 StpTheme 的调色板。
+        _fluent = new FluentAvalonia.Styling.FluentAvaloniaTheme
+        {
+            PreferSystemTheme = false,
+            PreferUserAccentColor = false,
+            UseSystemFontOnWindows = false
+        };
+        Styles.Add(_fluent);
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        AppPaths.EnsureAll();
+        Settings = AppSettings.Load();
+        StpTheme.Apply(Settings);
+
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            _mutex = new Mutex(true, @"Local\SmartTeachPen.Avalonia", out var isFirst);
+            if (!isFirst)
+            {
+                // 已经有实例在跑：叫它把设置窗拉到前面，自己退出
+                try
+                {
+                    using var ev = EventWaitHandle.OpenExisting(@"Local\SmartTeachPen.Avalonia.Activate");
+                    ev.Set();
+                }
+                catch { /* 第一个实例还没来得及建事件，直接退 */ }
+                desktop.Shutdown();
+                return;
+            }
+
+            _activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SmartTeachPen.Avalonia.Activate");
+            _activateThread = new Thread(() =>
+            {
+                while (_activate.WaitOne())
+                    Dispatcher.UIThread.Post(() => Capsule?.OpenSettings());
+            }) { IsBackground = true, Name = "stp-activate" };
+
+            // 首次启动：应用主体（胶囊 / 托盘 / 批注 / 插件 / 天气）全部不启动，屏幕上只露出向导。
+            // 向导走完后重启整个进程，重启后才是带全部功能的正常 SmartTeachPen。
+            if (!Settings.OobeDone)
+            {
+                _oobe = new OobeWindow(Settings, OobeStartPage());
+                _oobe.Closed += (_, _) =>
+                {
+                    _oobe = null;
+                    if (RestartAfterOobe)
+                    {
+                        RestartAfterOobe = false;
+                        RestartApp();
+                    }
+                    else
+                    {
+                        try { Settings.Save(); } catch { }
+                        ExitApp();
+                    }
+                };
+                desktop.MainWindow = _oobe;
+                _oobe.Show();
+                Log.Info("首次启动：只打开欢迎向导，应用其余功能在完成向导后重启启动");
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+
+            _activateThread.Start();
+
+            Plugins = new PluginService();
+            Plugins.LoadAll();
+
+            // 天气：先读缓存垫上，再按配置的间隔刷新；STI 看板读的就是这份缓存
+            WeatherService.LoadCache();
+
+            Capsule = new MainWindow(Settings);
+            desktop.MainWindow = Capsule;
+
+            Tray = new TrayHost(Capsule);
+
+            if (Settings.WeatherEnabled)
+            {
+                _ = WeatherService.RefreshAsync(Settings.WeatherCity);
+                _weatherTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(Settings.WeatherRefreshMinutes) };
+                _weatherTimer.Tick += (_, _) =>
+                {
+                    if (Settings.WeatherEnabled) _ = WeatherService.RefreshAsync(Settings.WeatherCity);
+                };
+                _weatherTimer.Start();
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--annotate", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--annotate 直接进批注模式
+                Dispatcher.UIThread.Post(() => Capsule?.ToggleAnnotateDebug(), DispatcherPriority.Background);
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--settings 打开设置窗，--page 组件 / 时钟 … 直接跳到某一页
+                var pageId = StartupPageId();
+                Dispatcher.UIThread.Post(() => Capsule?.OpenSettings(pageId), DispatcherPriority.Background);
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--editor", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--editor 直接开「编辑主界面」（组件库 + 组件 + 预览）
+                Dispatcher.UIThread.Post(() => new IslandEditor(Settings).Show(), DispatcherPriority.Background);
+            }
+
+            var sayArgs = Environment.GetCommandLineArgs();
+            for (var i = 0; i < sayArgs.Length - 1; i++)
+            {
+                if (!sayArgs[i].Equals("--say", StringComparison.OrdinalIgnoreCase)) continue;
+                // 调试用：--say 后面跟一句话，直接试 TTS（验证 Edge 语音通不通）
+                var text = sayArgs[i + 1];
+                Dispatcher.UIThread.Post(() =>
+                {
+                    Log.Info($"TTS 试听（{Tts.Engine()}）：{text}");
+                    Tts.Speak(text, (int)Settings.TtsRate, Settings.TtsVoice);
+                }, DispatcherPriority.Background);
+                break;
+            }
+            desktop.Exit += (_, _) =>
+            {
+                Settings.Save();
+                Plugins.Shutdown();
+            };
+
+            Log.Info($"SmartTeachPen {Version} 启动 · 插件 {Plugins.Plugins.Count} 个 · {(Settings.Dark ? "深色" : "浅色")}");
+        }
+
+        base.OnFrameworkInitializationCompleted();
+    }
+
+    public static string Version => "1.1.0";
+
+    /// <summary>调试用：--page 后面跟页面 id 或页标题，返回要直接打开的设置页。</summary>
+    private static string? StartupPageId()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (var i = 0; i < args.Length - 1; i++)
+            if (args[i].Equals("--page", StringComparison.OrdinalIgnoreCase))
+                return args[i + 1];
+        return null;
+    }
+
+    public static void ExitApp()
+    {
+        try { Settings.Save(); } catch { }
+        if (Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            desktop.Shutdown();
+    }
+
+    /// <summary>向导走完时置为 true：关闭向导后不是退出，而是重启一个带全部功能的 SmartTeachPen。</summary>
+    public static bool RestartAfterOobe { get; set; }
+
+    /// <summary>
+    /// 重启自身：先放掉单实例互斥量，再把当前进程以同样的参数（去掉 --oobe-step）拉起来，最后关掉自己。
+    /// </summary>
+    private static void RestartApp()
+    {
+        var exe = Environment.ProcessPath;
+        try { Settings.Save(); } catch { }
+        try
+        {
+            if (_mutex is not null)
+            {
+                try { _mutex.ReleaseMutex(); } catch { /* 不是持有线程就算了 */ }
+                _mutex.Dispose();
+                _mutex = null;
+            }
+            _activate?.Dispose();
+            _activate = null;
+        }
+        catch (Exception ex) { Log.Error("释放单实例句柄失败", ex); }
+
+        try
+        {
+            if (!string.IsNullOrEmpty(exe))
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
+                var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+                for (var i = 0; i < args.Length; i++)
+                {
+                    if (!args[i].Equals("--oobe-step", StringComparison.OrdinalIgnoreCase)) continue;
+                    args[i] = string.Empty;
+                    if (i + 1 < args.Length) args[i + 1] = string.Empty;
+                }
+                foreach (var a in args)
+                    if (!string.IsNullOrWhiteSpace(a)) psi.ArgumentList.Add(a);
+                System.Diagnostics.Process.Start(psi);
+                Log.Info("向导已完成，正在重启 SmartTeachPen");
+            }
+        }
+        catch (Exception ex) { Log.Error("重启失败，改为直接退出", ex); }
+
+        ExitApp();
+    }
+
+    /// <summary>改配置后统一走这里：刷新调色板 + Fluent 变体 + 通知窗口重建。</summary>
+    /// <summary>调试用：--oobe-step N 直接从第 N 页开始（1 基）。</summary>
+    private static int OobeStartPage()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (var i = 0; i < args.Length - 1; i++)
+            if (args[i].Equals("--oobe-step", StringComparison.OrdinalIgnoreCase) && int.TryParse(args[i + 1], out var n))
+                return Math.Max(0, n - 1);
+        return 0;
+    }
+
+    public static void ApplyTheme()
+    {
+        if (Current is App app)
+            app.RequestedThemeVariant = Settings.Dark ? ThemeVariant.Dark : ThemeVariant.Light;
+        StpTheme.Apply(Settings);
+        if (_fluent != null)
+            _fluent.CustomAccentColor = StpTheme.Current.Accent;
+    }
+}
+
+
+
