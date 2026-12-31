@@ -172,7 +172,8 @@ public sealed class MainWindow : Window
         {
             Spacing = _presenting ? S(6) : S(8),
             Orientation = _presenting ? Orientation.Horizontal : Orientation.Vertical,
-            Margin = new Thickness(S(5), S(6), S(5), S(4)),
+            // 上下都是半圆，内容要往里让一点，免得第一个按钮顶到弧线
+            Margin = new Thickness(S(5), S(_presenting ? 6 : 16), S(5), S(4)),
             VerticalAlignment = VerticalAlignment.Center
         };
         if (!_presenting) stack.Children.Add(new Border { Height = S(2), Background = Brushes.Transparent });
@@ -214,8 +215,10 @@ public sealed class MainWindow : Window
             }
         }
 
-        // 收尾那颗品牌圆牌（设计稿里的 logo），点它进设置
-        stack.Children.Add(LogoBadge());
+        // 收尾那颗品牌圆牌：竖条时它不是排在胶囊里，而是盖在胶囊底边上（盖子），
+        // 圆牌收在胶囊下半圆里：不透明的地方被胶囊自己的圆角包住，底下没有方角边框露出来
+        var badge = LogoBadge();
+        stack.Children.Add(badge);
 
         var hitArea = new Border { Background = Brushes.Transparent };
         hitArea.PointerPressed += (_, e) =>
@@ -235,7 +238,10 @@ public sealed class MainWindow : Window
 
         var root = new Border
         {
-            CornerRadius = new CornerRadius(S(26)),
+            // 上下都收成半圆：竖条就是一支完整的胶囊，两端都是圆弧，不再有方角
+            CornerRadius = _presenting
+                ? new CornerRadius(S(30))
+                : new CornerRadius(S(46)),
             Background = StpTheme.Brush(P.Surface),
             BorderBrush = StpTheme.Brush(P.Border),
             BorderThickness = new Thickness(1),
@@ -250,38 +256,47 @@ public sealed class MainWindow : Window
         };
 
         root.ContextMenu = BuildMenu();
-
-        // 一条胶囊到底：天气、设置入口都在胶囊里（点底部 logo 进设置）
         Content = root;
     }
 
     /// <summary>胶囊最底下那颗品牌圆牌：logo + 点一下进设置。</summary>
     private Control LogoBadge()
     {
-        var size = S(_presenting ? 44 : 64);
+        var size = S(_presenting ? 44 : 62);
         var badge = new Border
         {
             Width = size,
             Height = size,
             CornerRadius = new CornerRadius(size / 2),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, S(_presenting ? 4 : 6), 0, S(_presenting ? 4 : 3)),
-            Background = StpTheme.Brush(P.Dark ? Color.Parse("#FF232329") : Color.Parse("#FFFFFFFF")),
-            BorderBrush = StpTheme.Brush(P.Border),
-            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, S(_presenting ? 4 : 8), 0, S(_presenting ? 4 : 12)),
+            Background = Brushes.Transparent,
             Cursor = new Cursor(StandardCursorType.Hand),
             Child = new Image
             {
                 Source = AppIcons.Mark,
-                Width = S(_presenting ? 22 : 32),
-                Height = S(_presenting ? 22 : 32),
+                Width = S(_presenting ? 22 : 44),
+                Height = S(_presenting ? 22 : 44),
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
-        ToolTip.SetTip(badge, $"SmartTeachPen {App.Version} · 点一下进设置");
-        badge.PointerReleased += (_, _) => OpenSettings();
+        ToolTip.SetTip(badge, $"SmartTeachPen {App.Version} · 拖动移动，点一下展开/收纳");
+        // 圆牌当把手用：拖动挪窗口，点一下（没挪动）展开 / 收纳，不再跳设置
+        badge.PointerPressed += (_, e) =>
+        {
+            if (!Ui.IsPress(e, this)) return;
+            _pressPos = Position;
+            if (e.Pointer.Type != PointerType.Touch) BeginMoveDrag(e);
+        };
+        badge.PointerReleased += (_, _) =>
+        {
+            if (Position == _pressPos) ToggleExpand();
+            _cfg.CapsuleX = Position.X;
+            _cfg.CapsuleY = Position.Y;
+            _cfg.Save();
+        };
         return badge;
     }
 
