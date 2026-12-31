@@ -126,8 +126,15 @@ public sealed class App : Application
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase)))
             {
                 // 调试用：--settings 打开设置窗，--page 组件 / 时钟 … 直接跳到某一页
+                // 主栏可能还没建好，等它起来再开，不然这条命令会被直接吞掉
                 var pageId = StartupPageId();
-                Dispatcher.UIThread.Post(() => Capsule?.OpenSettings(pageId), DispatcherPriority.Background);
+                var tries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if (Capsule is null && ++tries < 40) return true;
+                    if (Capsule is not null) Capsule.OpenSettings(pageId);
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
             }
 
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--editor", StringComparison.OrdinalIgnoreCase)))

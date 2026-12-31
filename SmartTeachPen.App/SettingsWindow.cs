@@ -284,6 +284,7 @@ public sealed class SettingsWindow : Window
     {
         var panel = Page("基本", "主栏行为与常规选项，改完立即生效。");
 
+        Group("启动", "\uE7E8");
         panel.Children.Add(Row("开机自启",
             "登录 Windows 后自动拉起主栏（写 HKCU 的 Run 项）。",
             Toggle(_cfg.AutoStart, on =>
@@ -291,7 +292,7 @@ public sealed class SettingsWindow : Window
                 _cfg.AutoStart = on;
                 _cfg.Save();
                 ShortcutService.SetAutoStart(on);
-            })));
+            }), "\uE7E8"));
 
         panel.Children.Add(Row("重新走欢迎向导", "下次启动重新弹一遍首次启动向导（不删配置）。",
             TextButton("设为此状态", () =>
@@ -299,15 +300,16 @@ public sealed class SettingsWindow : Window
                 _cfg.OobeDone = false;
                 _cfg.Save();
                 App.Capsule?.ShowToast("下次启动会再走一次向导");
-            })));
+            }), "\uE8D0"));
 
+        Group("快捷方式", "\uE8B7");
         panel.Children.Add(Row("创建桌面快捷方式",
             "在桌面放一个指向当前 exe 的快捷方式，图标取自 exe。",
             TextButton("创建", () =>
             {
                 var ok = ShortcutService.CreateDesktopShortcut();
                 App.Capsule?.ShowToast(ok ? "桌面快捷方式已创建" : "创建失败，看日志");
-            })));
+            }), "\uE8B7"));
 
         panel.Children.Add(Row("开始菜单快捷方式",
             "不想让桌面变乱就把入口放到开始菜单。",
@@ -315,7 +317,7 @@ public sealed class SettingsWindow : Window
             {
                 var ok = ShortcutService.CreateStartMenuShortcut();
                 App.Capsule?.ShowToast(ok ? "开始菜单快捷方式已创建" : "创建失败，看日志");
-            })));
+            }), "\uE71D"));
 
         return panel;
     }
@@ -336,6 +338,7 @@ public sealed class SettingsWindow : Window
         var cfg = IslandBridge.Load();
         var order = IslandBridge.Order(cfg);
 
+        Group("时钟显示", "\uE823");
         panel.Children.Add(Row("在看板显示时钟",
             "关掉后顶栏不再有时钟块，其它组件自动顶上。",
             Toggle(IslandBridge.Bool(cfg, "ShowClock", true),
@@ -387,6 +390,7 @@ public sealed class SettingsWindow : Window
 
         // ---- 主栏（STP 自己的竖胶囊）：组件库 + 组件 + 预览 ----
         panel.Children.Add(Ui.Label("主栏", 12, StpTheme.Brush(P.TextMuted)));
+        Group("编辑方式");
         panel.Children.Add(Row("编辑方式 · 推荐图形化",
             "组件库 + 组件 + 预览三栏：左边点卡片加减组件，中间按住行拖动换顺序，右边实时看主栏效果。",
             TextButton("打开编辑器", OpenIslandEditor)));
@@ -487,6 +491,7 @@ public sealed class SettingsWindow : Window
         }
         panel.Children.Add(tiles);
 
+        Group("看板");
         panel.Children.Add(Row("整体字号", "0.8 – 1.8 倍，时钟 / 天气 / 课表一起缩放，只影响看板不影响主栏。",
             Slider(0.8, 1.8, scale, v =>
                 IslandBridge.Set("FontScale", JsonValue.Create(Math.Round(v, 2))))));
@@ -788,6 +793,7 @@ public sealed class SettingsWindow : Window
     {
         var panel = Page("窗口", "悬浮主栏的尺寸与位置，改完当场生效。");
 
+        Group("主栏");
         panel.Children.Add(Row("主栏缩放",
             "0.8 – 1.3，连续可调，主栏按钮和圆角一起缩放。",
             Slider(0.8, 1.3, _cfg.Scale, v =>
@@ -823,6 +829,7 @@ public sealed class SettingsWindow : Window
     {
         var panel = Page("高级", "排障用：配置、日志、诊断信息都在这儿。");
 
+        Group("本机文件");
         panel.Children.Add(Row("配置文件", AppPaths.ConfigFile, TextButton("打开目录", () => OpenFolder(AppPaths.Config))));
 
         panel.Children.Add(Row("日志",
@@ -888,6 +895,7 @@ public sealed class SettingsWindow : Window
             $"内存      {GC.GetTotalMemory(false) / 1024 / 1024} MB",
             $"系统      {Environment.OSVersion.VersionString}");
 
+        Group("诊断");
         panel.Children.Add(Row("诊断信息",
             "排查时把这些贴出来就够定位了。",
             BuildDiagPanel(diag)));
@@ -977,6 +985,7 @@ public sealed class SettingsWindow : Window
             swatches.Children.Add(dot);
         }
 
+        Group("配色");
         panel.Children.Add(Row("主题色", "主栏高亮、设置页强调色都跟着它。", swatches));
         panel.Children.Add(Row("明暗",
             "深色适合暗光环境和投影，浅色适合白天。",
@@ -988,8 +997,6 @@ public sealed class SettingsWindow : Window
             })));
 
         // ---- 笔迹手感（原「批注」页并到这里）----
-        panel.Children.Add(Ui.Label("笔迹与橡皮", 12, StpTheme.Brush(P.TextMuted)));
-
         var colors = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         foreach (var hex in new[] { "#FFFF3B30", "#FFFF9500", "#FFFFCC00", "#FF34C759", "#FF0A84FF", "#FFBF5AF2", "#FFFFFFFF", "#FF1B1B1F" })
         {
@@ -1011,7 +1018,8 @@ public sealed class SettingsWindow : Window
             };
             colors.Children.Add(dot);
         }
-        panel.Children.Add(Row("笔迹颜色", "白色适合深色课件，红色最显眼。", colors));
+        Group("笔迹与橡皮");
+        panel.Children.Add(Row("笔迹颜色", "白色适合深色课件，红色最显眼。", colors, "\uE70F"));
 
         panel.Children.Add(Row("笔宽",
             "1 – 16，压感开启时实际粗细再按压力缩放。",
@@ -1095,6 +1103,7 @@ public sealed class SettingsWindow : Window
         }
 
         panel.Children.Add(list);
+        Group("插件目录");
         panel.Children.Add(Row("插件目录", AppPaths.Plugins, TextButton("打开", () =>
         {
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppPaths.Plugins) { UseShellExecute = true }); }
@@ -1115,6 +1124,7 @@ public sealed class SettingsWindow : Window
             foreach (var f in files)
                 panel.Children.Add(Ui.Card(Ui.Label(Path.GetFileNameWithoutExtension(f), 12, StpTheme.Brush(P.Text)), 12, P, 10));
 
+        Group("主题包");
         panel.Children.Add(Row("导入主题包", "选一个 .stptm（JSON：name / accent / dark），导入即套用强调色。",
             TextButton("导入", async () =>
             {
@@ -1311,6 +1321,7 @@ public sealed class SettingsWindow : Window
     {
         var panel = Page("提醒", "随机点名与语音播报，抽到谁就念谁。");
 
+        Group("点名");
         panel.Children.Add(Row("打开点名",
             "名单、抽取、TTS 都在那个窗口里。",
             TextButton("打开", () => App.Capsule?.OpenRollCall())));
@@ -1340,6 +1351,7 @@ public sealed class SettingsWindow : Window
 
         // 引擎：Edge 在线语音（默认，好听）/ 系统 SAPI（离线兜底）
         var engines = new[] { "Edge 在线语音（推荐）", "系统语音 SAPI（离线）" };
+        Group("语音");
         panel.Children.Add(Row("语音引擎",
             "Edge 用的是微软 Edge「大声朗读」那套在线神经语音，要联网；断网会自动退回系统语音。",
             Combo(engines, _cfg.TtsEngine == "sapi" ? 1 : 0, i =>
@@ -1398,6 +1410,7 @@ public sealed class SettingsWindow : Window
     {
         var panel = Page("天气", "数据来自小米天气（跟手机天气同一个源），拿不到时退回 Open-Meteo；缓存写到 data\\weather.json，STI 看板读这份。");
 
+        Group("天气数据");
         panel.Children.Add(Row("在看板显示天气", "关掉后 STI 不再显示天气块，但缓存仍会更新。",
             Toggle(_cfg.WeatherEnabled, on =>
             {
@@ -1450,6 +1463,7 @@ public sealed class SettingsWindow : Window
     {
         var panel = Page("存储", "所有可变数据都在 %LOCALAPPDATA%\\SmartTeachPen，exe 目录只读。");
 
+        Group("存放位置");
         panel.Children.Add(Row("数据根目录", AppPaths.Root, TextButton("打开", () => OpenFolder(AppPaths.Root))));
         panel.Children.Add(Row("截图目录", _cfg.ScreenshotDir, TextButton("打开", () => OpenFolder(_cfg.ScreenshotDir))));
         panel.Children.Add(Row("插件目录", AppPaths.Plugins, TextButton("打开", () => OpenFolder(AppPaths.Plugins))));
@@ -1492,6 +1506,7 @@ public sealed class SettingsWindow : Window
         notes.Children.Add(Ui.Label("· 清空本机数据 = 删掉数据目录，配置、插件、主题、截图一起没。", 12, StpTheme.Brush(P.TextMuted)));
         panel.Children.Add(Ui.Card(notes, 12, P));
 
+        Group("数据");
         panel.Children.Add(Row("清空本机数据",
             "只删 data 与 config 里的内容，不删 exe 本身。删完需要重启。",
             TextButton("清空", () =>
@@ -1705,11 +1720,62 @@ public sealed class SettingsWindow : Window
 
     // ---------------- 小零件 ----------------
 
+    private StackPanel? _pagePanel;
+    private StackPanel? _sink;
+
     private StackPanel Page(string title, string subtitle)
     {
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(Ui.Label(title, 20, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        _pagePanel = panel;
+        _sink = null;
         return panel;
+    }
+
+    /// <summary>
+    /// CI 那种分组：一行「小图标 + 组名」，下面同一张圆角卡里串起若干设置行，行间 1px 细线。
+    /// 调完 Group 之后紧跟着的 Row 会自动落进这一组。
+    /// </summary>
+    private void Group(string title, string glyph = "\uE9D9")
+    {
+        if (_pagePanel is null) return;
+        _pagePanel.Spacing = 0;
+
+        var rows = new StackPanel();
+        var head = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Margin = new Thickness(15, 13, 15, 7)
+        };
+        head.Children.Add(new TextBlock
+        {
+            Text = glyph,
+            FontFamily = Ui.GlyphFont,
+            FontSize = 13,
+            Foreground = StpTheme.Brush(P.TextMuted),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        head.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = StpTheme.Brush(P.TextMuted),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Background = StpTheme.Brush(P.Surface),
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 0, 0, 14),
+            Child = new StackPanel { Children = { head, rows } }
+        };
+        _pagePanel.Children.Add(card);
+        _sink = rows;
     }
 
     /// <summary>关于页的链接行：网址本身画成超链接，用图标青色（已按深浅背景校正对比度），点一下就开浏览器。</summary>
@@ -1740,17 +1806,58 @@ public sealed class SettingsWindow : Window
         return Ui.Card(grid, 12, P, 14);
     }
 
-    private Control Row(string title, string desc, Control right)
+    private Control Row(string title, string desc, Control right, string glyph = "")
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var left = new StackPanel { Spacing = 2 };
-        left.Children.Add(Ui.Label(title, 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
-        left.Children.Add(Ui.Label(desc, 11.5, StpTheme.Brush(P.TextMuted)));
-        grid.Children.Add(left);
+        // 已经在某个分组里：画成组内的一行，不另起卡片
+        if (_sink is not null)
+        {
+            var grid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                Margin = new Thickness(15, 11, 15, 11)
+            };
+
+            var icon = new TextBlock
+            {
+                Text = string.IsNullOrEmpty(glyph) ? "\uE9D9" : glyph,
+                FontFamily = Ui.GlyphFont,
+                FontSize = 15,
+                Width = 26,
+                Foreground = StpTheme.Brush(P.TextMuted),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            grid.Children.Add(icon);
+
+            var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(Ui.Label(title, 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+            left.Children.Add(Ui.Label(desc, 11.5, StpTheme.Brush(P.TextMuted)));
+            grid.Children.Add(left);
+            Grid.SetColumn(left, 1);
+
+            right.VerticalAlignment = VerticalAlignment.Center;
+            right.Margin = new Thickness(12, 0, 0, 0);
+            grid.Children.Add(right);
+            Grid.SetColumn(right, 2);
+
+            var holder = new Border { Child = grid };
+            if (_sink.Children.Count > 0)
+            {
+                holder.BorderThickness = new Thickness(0, 1, 0, 0);
+                holder.BorderBrush = StpTheme.Brush(P.Border);
+            }
+            _sink.Children.Add(holder);
+            return new Border { Height = 0 }; // 真行已进分组，这里只占个位
+        }
+
+        var card = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var text = new StackPanel { Spacing = 2 };
+        text.Children.Add(Ui.Label(title, 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        text.Children.Add(Ui.Label(desc, 11.5, StpTheme.Brush(P.TextMuted)));
+        card.Children.Add(text);
         right.VerticalAlignment = VerticalAlignment.Center;
-        grid.Children.Add(right);
+        card.Children.Add(right);
         Grid.SetColumn(right, 1);
-        return Ui.Card(grid, 12, P, 14);
+        return Ui.Card(card, 12, P, 14);
     }
 
     private Control Toggle(bool value, Action<bool> onChange)

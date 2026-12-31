@@ -168,6 +168,15 @@ public sealed class MainWindow : Window
 
     private void Build()
     {
+        // 收纳态：整条收成一颗圆牌（logo + SmartTeachPen BETA），点一下展开，按住能拖
+        if (!_presenting && !_expanded && !_annotating)
+        {
+            BuildCollapsed();
+            return;
+        }
+
+        if (!_presenting) Width = S(92);
+
         var stack = new StackPanel
         {
             Spacing = _presenting ? S(6) : S(8),
@@ -257,6 +266,85 @@ public sealed class MainWindow : Window
 
         root.ContextMenu = BuildMenu();
         Content = root;
+    }
+
+    /// <summary>收纳态的圆牌：一颗圆头像 + 品牌字，点一下展开，按住可拖。</summary>
+    private void BuildCollapsed()
+    {
+        Width = S(104);
+
+        var mark = new Image
+        {
+            Source = AppIcons.Mark,
+            Width = S(48),
+            Height = S(48),
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+
+        var word = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = S(1),
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        word.Children.Add(new TextBlock
+        {
+            Text = "SmartTeachPen",
+            FontSize = S(7.5),
+            FontWeight = FontWeight.SemiBold,
+            Foreground = StpTheme.Brush(P.Text)
+        });
+        word.Children.Add(new TextBlock
+        {
+            Text = "BETA",
+            FontSize = S(7.5),
+            FontWeight = FontWeight.Bold,
+            Foreground = StpTheme.Brush(P.Accent)
+        });
+
+        var face = new Border
+        {
+            Width = S(104),
+            Height = S(104),
+            CornerRadius = new CornerRadius(S(52)),
+            Background = StpTheme.Brush(P.Surface),
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(1),
+            BoxShadow = new BoxShadows(new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = S(6),
+                Blur = S(20),
+                Color = P.Shadow
+            }),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = new StackPanel
+            {
+                Spacing = S(3),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children = { mark, word }
+            }
+        };
+        ToolTip.SetTip(face, $"SmartTeachPen {App.Version} · 点一下展开，按住可拖");
+
+        face.PointerPressed += (_, e) =>
+        {
+            if (!Ui.IsPress(e, this)) return;
+            _pressPos = Position;
+            if (e.Pointer.Type != PointerType.Touch) BeginMoveDrag(e);
+        };
+        face.PointerReleased += (_, _) =>
+        {
+            if (Position == _pressPos) ToggleExpand();
+            _cfg.CapsuleX = Position.X;
+            _cfg.CapsuleY = Position.Y;
+            _cfg.Save();
+        };
+        face.ContextMenu = BuildMenu();
+
+        Content = face;
     }
 
     /// <summary>胶囊最底下那颗品牌圆牌：logo + 点一下进设置。</summary>
@@ -692,13 +780,24 @@ public sealed class MainWindow : Window
 
     public void OpenSettings(string? startPageId = null)
     {
+        Log.Info($"打开设置页（起始页 {startPageId ?? "默认"}）");
         if (_settings is not null && _settings.IsVisible)
         {
             _settings.Activate();
             KeepOnTop();
             return;
         }
-        _settings = new SettingsWindow(_cfg, startPageId);
+        try
+        {
+            _settings = new SettingsWindow(_cfg, startPageId);
+        }
+        catch (Exception ex)
+        {
+            // 某一页画崩了不能让整窗消失，记日志、给个提示就退回主栏
+            Log.Error("设置页打开失败", ex);
+            ShowToast("设置页打开失败，详情见日志");
+            return;
+        }
         _settings.Closed += (_, _) =>
         {
             _settings = null;
