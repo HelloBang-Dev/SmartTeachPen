@@ -407,7 +407,7 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>跟 Ui.CapButton 一个模子，但里面放矢量图标（工具、天气这些没字形的）。</summary>
-    private Border IconCap(Control icon, string tip, Action click, bool accentWhenActive = false, bool active = false)
+    private Border IconCap(Control icon, string tip, Action click, bool accentWhenActive = false, bool active = false, string? caption = null)
     {
         var normal = StpTheme.Brush(P.Text);
         Control inner = icon;
@@ -423,7 +423,7 @@ public sealed class MainWindow : Window
                     icon,
                     new TextBlock
                     {
-                        Text = Ui.ShortForTip(tip),
+                        Text = caption ?? Ui.ShortForTip(tip),
                         FontFamily = Ui.TextFont,
                         FontSize = 9.5 * _cfg.Scale,
                         Foreground = StpTheme.Brush(P.TextMuted),
@@ -498,7 +498,7 @@ public sealed class MainWindow : Window
             case CapsuleCatalog.Eraser:
                 return IconCap(EraserIcon(),
                     _annotating ? "橡皮（面积擦）" : "橡皮 · 没在批注就先开批注",
-                    TapEraser, accentWhenActive: true, active: _eraser);
+                    TapEraser, accentWhenActive: true, active: _eraser, caption: "橡皮");
 
             case CapsuleCatalog.RollCall:
                 return new Ui.CapButton(def.Glyph, def.Tip, OpenRollCall, _cfg.Scale, P);
@@ -506,7 +506,7 @@ public sealed class MainWindow : Window
             case CapsuleCatalog.Tools:
                 // 工具：工具箱图标（跟设计稿一致），点开笔宽 / 橡皮大小
                 return IconCap(CapsuleIcons.Toolbox(19 * _cfg.Scale, StpTheme.Brush(P.Text)),
-                    def.Tip, ToggleTools);
+                    def.Tip, ToggleTools, caption: "工具");
 
             case CapsuleCatalog.Weather:
                 return new Ui.CapButton(def.Glyph, WeatherTip(), ShowWeatherBrief, _cfg.Scale, P);
