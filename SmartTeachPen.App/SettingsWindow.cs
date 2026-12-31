@@ -1932,17 +1932,45 @@ public sealed class SettingsWindow : Window
 
     private StackPanel Page(string title, string subtitle)
     {
-        var panel = new StackPanel { Spacing = 12 };
-        var head = Ui.Label(title, 24, StpTheme.Brush(P.Text));
-        head.Margin = new Thickness(0, 2, 0, 2);
+        var panel = new StackPanel { Spacing = 14 };
+        var head = Ui.Label(title, 28, StpTheme.Brush(P.Text), FontWeight.Bold);
+        head.Margin = new Thickness(0, 0, 0, 2);
         panel.Children.Add(head);
+
+        if (!string.IsNullOrWhiteSpace(subtitle))
+        {
+            var sub = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Margin = new Thickness(0, -4, 0, 4)
+            };
+            sub.Children.Add(new TextBlock
+            {
+                Text = "\uE946",
+                FontFamily = Ui.GlyphFont,
+                FontSize = 12,
+                Foreground = StpTheme.Brush(P.TextMuted),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            sub.Children.Add(new TextBlock
+            {
+                Text = subtitle,
+                FontSize = 12.5,
+                Foreground = StpTheme.Brush(P.TextMuted),
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            panel.Children.Add(sub);
+        }
+
         _pagePanel = panel;
         _sink = null;
         return panel;
     }
 
     /// <summary>
-    /// CI 那种分组：一行「小图标 + 组名」，下面同一张圆角卡里串起若干设置行，行间 1px 细线。
+    /// CI 那种分组：组名在卡片外面（小图标 + 灰字），下面一张圆角带边框的卡，卡里一行一条设置，行间 1px 细线。
     /// 调完 Group 之后紧跟着的 Row 会自动落进这一组。
     /// </summary>
     private void Group(string title, string glyph = "\uE9D9")
@@ -1954,8 +1982,8 @@ public sealed class SettingsWindow : Window
         var head = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Margin = new Thickness(15, 13, 15, 7)
+            Spacing = 7,
+            Margin = new Thickness(2, 14, 2, 7)
         };
         head.Children.Add(new TextBlock
         {
@@ -1973,15 +2001,17 @@ public sealed class SettingsWindow : Window
             Foreground = StpTheme.Brush(P.TextMuted),
             VerticalAlignment = VerticalAlignment.Center
         });
+        _pagePanel.Children.Add(head);
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = new CornerRadius(6),
             Background = StpTheme.Brush(P.Surface),
-            BorderBrush = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Margin = new Thickness(0, 0, 0, 12),
-            Child = new StackPanel { Children = { head, rows } }
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 0, 0, 6),
+            ClipToBounds = true,
+            Child = rows
         };
         _pagePanel.Children.Add(card);
         _sink = rows;
@@ -2023,7 +2053,7 @@ public sealed class SettingsWindow : Window
             var grid = new Grid
             {
                 ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
-                Margin = new Thickness(15, 11, 15, 11)
+                Margin = new Thickness(14, 12, 14, 12)
             };
 
             var icon = new TextBlock
@@ -2051,8 +2081,13 @@ public sealed class SettingsWindow : Window
             var holder = new Border { Child = grid };
             if (_sink.Children.Count > 0)
             {
+                // 行间细线从文字左对齐处开始，跟 CI 一样不是通栏横线
                 holder.BorderThickness = new Thickness(0, 1, 0, 0);
                 holder.BorderBrush = StpTheme.Brush(P.Border);
+                holder.Margin = new Thickness(40, 0, 0, 0);
+                holder.BorderBrush = StpTheme.Brush(P.Border);
+                holder.Padding = new Thickness(0);
+                grid.Margin = new Thickness(0, 12, 14, 12);
             }
             _sink.Children.Add(holder);
             return new Border { Height = 0 }; // 真行已进分组，这里只占个位
