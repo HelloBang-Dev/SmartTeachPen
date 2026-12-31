@@ -8,6 +8,8 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using System.Text.Json;
 using SmartTeachPen.Sdk;
 using System.Text.Json.Nodes;
 
@@ -1259,7 +1261,174 @@ public sealed class SettingsWindow : Window
         panel.Children.Add(Ui.Label("SmartTeachPen 以 GPL-3.0 发布，可自由使用、修改与分发；分发衍生作品时请保留版权声明并同样开源。",
             11.5, StpTheme.Brush(P.TextMuted)));
 
+        // ---- 主界面：STI 顶栏看板（CI 同款），直接摆在关于页里 ----
+        panel.Children.Add(AboutSection("主界面"));
+        panel.Children.Add(IslandPreview(panel));
+        panel.Children.Add(Ui.Label("顶栏看板由 SmartTeachIsland 提供，时钟、天气、课程表都在这里改。", 11.5, StpTheme.Brush(P.TextMuted)));
+
         return panel;
+    }
+
+    /// <summary>
+    /// 关于页里嵌一个看板预览：版式跟 STI 的 IslandBar 一致（圆角 14、半透明深底、时钟/日期 · 天气 · 课程表）。
+    /// 不走插件进程，直接按同一套规则画，所以设置页里也能看见主界面长什么样。
+    /// </summary>
+    private Control IslandPreview(Panel host)
+    {
+        var clock = new TextBlock
+        {
+            FontSize = 26,
+            FontWeight = FontWeight.SemiBold,
+            FontFamily = new FontFamily("Microsoft YaHei UI,Segoe UI"),
+            Foreground = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var date = new TextBlock
+        {
+            FontSize = 11,
+            Foreground = Brushes.White,
+            Opacity = 0.75,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var clockBlock = new StackPanel { Spacing = 1, Children = { clock, date }, VerticalAlignment = VerticalAlignment.Center };
+
+        var weatherGlyph = new TextBlock
+        {
+            Text = "\uE753",
+            FontFamily = Ui.GlyphFont,
+            FontSize = 22,
+            Foreground = new SolidColorBrush(Color.Parse("#FFE9B44C")),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var weatherText = new TextBlock { FontSize = 13, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+        var weatherBlock = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { weatherGlyph, weatherText }
+        };
+
+        var lesson = new TextBlock { FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Brushes.White };
+        var lessonSub = new TextBlock { FontSize = 11, Foreground = Brushes.White, Opacity = 0.72 };
+        var lessonBlock = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, Children = { lesson, lessonSub } };
+
+        Border Divider() => new()
+        {
+            Width = 1,
+            Height = 22,
+            Background = new SolidColorBrush(Color.Parse("#33FFFFFF")),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { clockBlock, Divider(), weatherBlock, Divider(), lessonBlock }
+        };
+
+        var shell = new Border
+        {
+            CornerRadius = new CornerRadius(14),
+            Background = new SolidColorBrush(Color.Parse("#B0121216")),
+            Padding = new Thickness(18, 7),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = row
+        };
+
+        void Refresh()
+        {
+            var now = DateTime.Now;
+            clock.Text = now.ToString("HH:mm");
+            date.Text = now.ToString("M 月 d 日 dddd");
+
+            var w = WeatherService.Latest;
+            if (w is null)
+            {
+                weatherText.Text = "天气未更新";
+            }
+            else
+            {
+                weatherText.Text = $"{w.Text} {w.Temp:0}°C";
+                weatherGlyph.Foreground = new SolidColorBrush(Color.Parse("#FFE9B44C"));
+            }
+
+            var (name, span) = NextLesson(now);
+            lesson.Text = name;
+            lessonSub.Text = span;
+        }
+
+        Refresh();
+
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        timer.Tick += (_, _) => Refresh();
+        void Start() => timer.Start();
+        void Stop() => timer.Stop();
+
+        // 设置窗关掉就把定时器停掉，别留个每秒空转的
+        if (host is Control c)
+        {
+            c.AttachedToVisualTree += (_, _) => Start();
+            c.DetachedFromVisualTree += (_, _) => Stop();
+        }
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            BorderBrush = StpTheme.Brush(P.Border),
+            Padding = new Thickness(16, 14),
+            Background = StpTheme.Brush(P.SurfaceAlt),
+            Child = shell
+        };
+    }
+
+    /// <summary>按 island.json 里今天这一天的课表，算出当前/下一节。</summary>
+    private static (string Name, string Span) NextLesson(DateTime now)
+    {
+        try
+        {
+            var path = Path.Combine(AppPaths.Data, "island.json");
+            if (!File.Exists(path)) return ("暂无课表", "");
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("Periods", out var periods)) return ("暂无课表", "");
+
+            var names = new List<(string Name, string Start, string End)>();
+            foreach (var p in periods.EnumerateArray())
+            {
+                names.Add((p.TryGetProperty("Name", out var n) ? n.GetString() ?? "" : "",
+                           p.TryGetProperty("Start", out var s) ? s.GetString() ?? "" : "",
+                           p.TryGetProperty("End", out var e) ? e.GetString() ?? "" : ""));
+            }
+
+            var first = root.TryGetProperty("FirstDayOfWeek", out var fd) ? fd.GetInt32() : 1;
+            var dayIndex = ((int)now.DayOfWeek - first + 7) % 7;
+            var subjects = new List<string>();
+            if (root.TryGetProperty("Subjects", out var subs) && subs.GetArrayLength() > dayIndex)
+            {
+                foreach (var s in subs[dayIndex].EnumerateArray()) subjects.Add(s.GetString() ?? "");
+            }
+
+            for (var i = 0; i < names.Count; i++)
+            {
+                var p = names[i];
+                if (!TimeSpan.TryParse(p.End, out var end)) continue;
+                if (now.TimeOfDay < end)
+                {
+                    var subject = i < subjects.Count && subjects[i].Length > 0 ? subjects[i] : "第 " + (i + 1) + " 节";
+                    return (subject, $"{p.Start} - {p.End}");
+                }
+            }
+            return ("今天课已上完", "");
+        }
+        catch
+        {
+            return ("暂无课表", "");
+        }
     }
 
     private TextBlock AboutSection(string text) => new()
