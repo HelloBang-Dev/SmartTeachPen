@@ -96,11 +96,22 @@ public static class Ui
 
             PointerEntered += (_, _) => { if (!_active) Background = StpTheme.Brush(palette.SurfaceHover); };
             PointerExited += (_, _) => { if (!_active) Background = Brushes.Transparent; if (_pressed) _pressed = false; };
-            PointerPressed += (_, e) => { _pressed = IsPress(e, this); if (_pressed && !_active) Background = StpTheme.Brush(palette.SurfaceHover); };
-            PointerReleased += (_, _) =>
+            PointerPressed += (_, e) =>
+            {
+                _pressed = IsPress(e, this);
+                if (!_pressed) return;
+                // 标记已处理：标题栏那层「按住拖窗」就不会再把这次按下吃掉
+                e.Handled = true;
+                e.Pointer.Capture(this);
+                if (!_active) Background = StpTheme.Brush(palette.SurfaceHover);
+            };
+            PointerReleased += (_, e) =>
             {
                 if (!_pressed) return;
                 _pressed = false;
+                e.Handled = true;
+                e.Pointer.Capture(null);
+                if (!_active) Background = Brushes.Transparent;
                 _click();
             };
         }

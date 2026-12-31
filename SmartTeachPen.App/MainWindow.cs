@@ -234,8 +234,8 @@ public sealed class MainWindow : Window
         {
             if (!Ui.IsPress(e, this)) return;
             _pressPos = Position;
-            // 只有鼠标/笔才拖窗口；手指点空白处是「展开 / 收起」，不然大屏上会一碰就漂走
-            if (e.Pointer.Type != PointerType.Touch) BeginMoveDrag(e);
+            // 空白处都能拖；没挪动位置就当成一次点击（展开 / 收起）
+            BeginMoveDrag(e);
         };
         hitArea.PointerReleased += (_, _) =>
         {
@@ -333,7 +333,7 @@ public sealed class MainWindow : Window
         {
             if (!Ui.IsPress(e, this)) return;
             _pressPos = Position;
-            if (e.Pointer.Type != PointerType.Touch) BeginMoveDrag(e);
+            BeginMoveDrag(e);
         };
         face.PointerReleased += (_, _) =>
         {
@@ -376,7 +376,7 @@ public sealed class MainWindow : Window
         {
             if (!Ui.IsPress(e, this)) return;
             _pressPos = Position;
-            if (e.Pointer.Type != PointerType.Touch) BeginMoveDrag(e);
+            BeginMoveDrag(e);
         };
         badge.PointerReleased += (_, _) =>
         {

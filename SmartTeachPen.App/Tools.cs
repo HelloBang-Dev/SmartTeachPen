@@ -492,8 +492,11 @@ public sealed class SnipLayer : Window
             var shot = ScreenCapture.Capture(crop);
             if (shot is null) return null;
 
-            Directory.CreateDirectory(AppPaths.Screenshots);
-            var path = Path.Combine(AppPaths.Screenshots, $"snip-{DateTime.Now:yyyyMMdd-HHmmss}.png");
+            // 跟着设置里的「截图目录」走，改目录后新截图立刻换个地方存
+            var dir = App.Settings.ScreenshotDir;
+            if (string.IsNullOrWhiteSpace(dir)) dir = AppPaths.Screenshots;
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, $"snip-{DateTime.Now:yyyyMMdd-HHmmss}.png");
             shot.ToBitmap().Save(path);
             ClipboardNative.PutImage(shot.Bgra, shot.Width, shot.Height);
             return path;

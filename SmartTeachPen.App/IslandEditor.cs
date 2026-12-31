@@ -115,10 +115,15 @@ public sealed class IslandEditor : Window
         close.PointerPressed += (_, e) =>
         {
             if (!Ui.IsPress(e, close)) return;
+            // 先吃掉按下，标题栏的「按住拖窗」不再抢这次操作
+            e.Handled = true;
+            e.Pointer.Capture(close);
             close.Background = StpTheme.Brush(P.SurfaceHover);
         };
-        close.PointerReleased += async (_, _) =>
+        close.PointerReleased += async (_, e) =>
         {
+            e.Handled = true;
+            e.Pointer.Capture(null);
             if (_dirty)
             {
                 var ok = await StpDialog.Confirm(this, "不保存就关？",

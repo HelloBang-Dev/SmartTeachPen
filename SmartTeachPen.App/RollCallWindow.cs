@@ -70,8 +70,20 @@ public sealed class RollCallWindow : Window
         };
         close.PointerEntered += (_, _) => close.Background = StpTheme.Brush(P.SurfaceHover);
         close.PointerExited += (_, _) => close.Background = Brushes.Transparent;
-        close.PointerPressed += (_, e) => { if (Ui.IsPress(e, close)) close.Background = StpTheme.Brush(P.SurfaceHover); };
-        close.PointerReleased += (_, _) => Close();
+        close.PointerPressed += (_, e) =>
+        {
+            if (!Ui.IsPress(e, close)) return;
+            // 吃掉这次按下，标题栏就不会顺手把窗口拖起来，松手才能正常点到关闭
+            e.Handled = true;
+            e.Pointer.Capture(close);
+            close.Background = StpTheme.Brush(P.SurfaceHover);
+        };
+        close.PointerReleased += (_, e) =>
+        {
+            e.Handled = true;
+            e.Pointer.Capture(null);
+            Close();
+        };
         header.Children.Add(close);
         Grid.SetColumn(close, 1);
         header.PointerPressed += (_, e) => { if (Ui.IsPress(e, header)) BeginMoveDrag(e); };
