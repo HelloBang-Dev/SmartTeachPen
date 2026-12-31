@@ -173,6 +173,9 @@ public sealed class SettingsWindow : Window
             var index = i;
             var page = _pages[i];
 
+            // 导航只留 CI 那 14 页；插件自带页不占导航，从「插件」页里点进去
+            if (page.Section == "插件" && page.Id != "plug") continue;
+
             if (page.Section != lastSection)
             {
                 lastSection = page.Section;
@@ -1103,6 +1106,24 @@ public sealed class SettingsWindow : Window
         }
 
         panel.Children.Add(list);
+
+        var pluginPages = App.Plugins.SettingsPages.ToList();
+        if (pluginPages.Count > 0)
+        {
+            Group("插件设置");
+            foreach (var page in pluginPages)
+            {
+                var id = page.Id;
+                panel.Children.Add(Row(page.Title, "打开这个插件自带的设置页。", TextButton("打开", () =>
+                {
+                    var idx = _pages.FindIndex(p => p.Id == id);
+                    if (idx < 0) return;
+                    _selected = idx;
+                    Build();
+                })));
+            }
+        }
+
         Group("插件目录");
         panel.Children.Add(Row("插件目录", AppPaths.Plugins, TextButton("打开", () =>
         {
@@ -1608,8 +1629,16 @@ public sealed class SettingsWindow : Window
             wrap.Children.Add(new Image
             {
                 Source = Mascot,
-                Width = 84,
+                Width = 116,
                 Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            wrap.Children.Add(new TextBlock
+            {
+                Text = "HelloBang",
+                FontFamily = Ui.TextFont,
+                FontSize = 10.5,
+                Foreground = StpTheme.Brush(P.TextMuted),
                 HorizontalAlignment = HorizontalAlignment.Center
             });
             wrap.Children.Add(new TextBlock
@@ -1726,7 +1755,9 @@ public sealed class SettingsWindow : Window
     private StackPanel Page(string title, string subtitle)
     {
         var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(Ui.Label(title, 20, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        var head = Ui.Label(title, 24, StpTheme.Brush(P.Text));
+        head.Margin = new Thickness(0, 2, 0, 2);
+        panel.Children.Add(head);
         _pagePanel = panel;
         _sink = null;
         return panel;
@@ -1767,11 +1798,11 @@ public sealed class SettingsWindow : Window
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(4),
             Background = StpTheme.Brush(P.Surface),
-            BorderBrush = StpTheme.Brush(P.Border),
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 0, 14),
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Margin = new Thickness(0, 0, 0, 12),
             Child = new StackPanel { Children = { head, rows } }
         };
         _pagePanel.Children.Add(card);
