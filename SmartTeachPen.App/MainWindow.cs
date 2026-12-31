@@ -174,6 +174,7 @@ public sealed class MainWindow : Window
         if (!_presenting && !_expanded && !_annotating)
         {
             BuildCollapsed();
+            Dispatcher.UIThread.Post(ClampOnScreen, DispatcherPriority.Loaded);
             return;
         }
 
@@ -232,6 +233,14 @@ public sealed class MainWindow : Window
         var badge = LogoBadge();
         stack.Children.Add(badge);
 
+        // 主栏不许长到屏幕外：超过工作区高度就封顶，内容自己滚动
+        var scr = Screens.Primary ?? Screens.All.FirstOrDefault();
+        if (!_presenting && scr is not null)
+        {
+            var log = scr.Scaling <= 0 ? 1 : scr.Scaling;
+            MaxHeight = Math.Max(S(260), scr.WorkingArea.Height / log - S(28));
+        }
+
         var hitArea = new Border { Background = Brushes.Transparent };
         hitArea.PointerPressed += (_, e) => CapsulePress(e, hitArea);
         hitArea.PointerMoved += (_, e) => CapsuleMove(e);
@@ -253,17 +262,31 @@ public sealed class MainWindow : Window
                 Blur = S(20),
                 Color = P.Shadow
             }),
-            Child = new Grid { Children = { hitArea, stack } }
+            Child = new Grid
+            {
+                Children =
+                {
+                    hitArea,
+                    new ScrollViewer
+                    {
+                        Content = stack,
+                        HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                        VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden
+                    }
+                }
+            }
         };
 
         root.AddHandler(InputElement.PointerPressedEvent, OnCapsuleRightClick, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Content = root;
+        Dispatcher.UIThread.Post(ClampOnScreen, DispatcherPriority.Loaded);
     }
 
     /// <summary>收纳态的圆牌：一颗圆头像 + 品牌字，点一下展开，按住可拖。</summary>
     private void BuildCollapsed()
     {
         Width = S(104);
+        MaxHeight = double.PositiveInfinity;
 
         var mark = new Image
         {
@@ -490,6 +513,28 @@ public sealed class MainWindow : Window
             : $"{_cfg.WeatherCity} {w.Temp:0}° {w.Text} · {w.TMin:0}~{w.TMax:0}° · {w.Updated:HH:mm} 更新");
     }
 
+    /// <summary>按当前窗口真实尺寸把主栏夹回工作区，主栏变高后底部圆牌不会被挤出屏幕。</summary>
+    private void ClampOnScreen()
+    {
+        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        if (screen is null) return;
+        var wa = screen.WorkingArea;
+        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
+        var w = (int)(Bounds.Width * scale);
+        var h = (int)(Bounds.Height * scale);
+        // 留出边距，主栏任何地方都不许贴到屏幕边框
+        var gap = (int)(12 * scale);
+        var x = Math.Clamp(Position.X, wa.X + gap, Math.Max(wa.X + gap, wa.X + wa.Width - w - gap));
+        var y = Math.Clamp(Position.Y, wa.Y + gap, Math.Max(wa.Y + gap, wa.Y + wa.Height - h - gap));
+        if (x != Position.X || y != Position.Y)
+        {
+            Position = new PixelPoint(x, y);
+            _cfg.CapsuleX = x;
+            _cfg.CapsuleY = y;
+            _cfg.Save();
+        }
+    }
+
     private void PlaceCapsule()
     {
         var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
@@ -512,8 +557,8 @@ public sealed class MainWindow : Window
         }
 
         // 夹回可视区域，防止上次拔显示器/改分辨率后主栏丢在屏幕外
-        x = Math.Clamp(x, wa.X, Math.Max(wa.X, wa.X + wa.Width - widthPx));
-        y = Math.Clamp(y, wa.Y, Math.Max(wa.Y, wa.Y + wa.Height - (int)(120 * scale)));
+        x = Math.Clamp(x, wa.X + (int)(12 * scale), Math.Max(wa.X + (int)(12 * scale), wa.X + wa.Width - widthPx - (int)(12 * scale)));
+        y = Math.Clamp(y, wa.Y + (int)(12 * scale), Math.Max(wa.Y + (int)(12 * scale), wa.Y + wa.Height - (int)(120 * scale)));
         Position = new PixelPoint(x, y);
     }
 
