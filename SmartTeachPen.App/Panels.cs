@@ -201,7 +201,7 @@ public sealed class ToolPopupWindow : Window
         }
         panel.Children.Add(_dots);
 
-        panel.Children.Add(Ui.Label("橡皮、撤销、清屏在右侧主栏，退出批注模式自动收回。", 10.5, StpTheme.Brush(P.TextMuted)));
+        panel.Children.Add(Ui.Label("按 Esc 退出批注", 10.5, StpTheme.Brush(P.TextMuted)));
 
         Content = new Border
         {

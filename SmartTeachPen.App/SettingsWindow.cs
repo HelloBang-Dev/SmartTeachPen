@@ -286,7 +286,7 @@ public sealed class SettingsWindow : Window
 
         Group("启动", "\uE7E8");
         panel.Children.Add(Row("开机自启",
-            "登录 Windows 后自动拉起主栏（写 HKCU 的 Run 项）。",
+            "登录 Windows 后自动启动主栏。",
             Toggle(_cfg.AutoStart, on =>
             {
                 _cfg.AutoStart = on;
@@ -294,7 +294,7 @@ public sealed class SettingsWindow : Window
                 ShortcutService.SetAutoStart(on);
             }), "\uE7E8"));
 
-        panel.Children.Add(Row("重新走欢迎向导", "下次启动重新弹一遍首次启动向导（不删配置）。",
+        panel.Children.Add(Row("重新走欢迎向导", "下次启动重新弹一遍首次启动向导。",
             TextButton("设为此状态", () =>
             {
                 _cfg.OobeDone = false;
@@ -492,7 +492,7 @@ public sealed class SettingsWindow : Window
         panel.Children.Add(tiles);
 
         Group("看板");
-        panel.Children.Add(Row("整体字号", "0.8 – 1.8 倍，时钟 / 天气 / 课表一起缩放，只影响看板不影响主栏。",
+        panel.Children.Add(Row("整体字号", "0.8 – 1.8 倍，看板整体缩放。",
             Slider(0.8, 1.8, scale, v =>
                 IslandBridge.Set("FontScale", JsonValue.Create(Math.Round(v, 2))))));
 
@@ -860,11 +860,11 @@ public sealed class SettingsWindow : Window
             })));
 
         panel.Children.Add(Row("重置全部设置",
-            "恢复出厂配置（不动插件、主题包、截图和名单）。重置后重启才完全生效。",
+            "恢复出厂配置，插件与名单不受影响。",
             TextButton("重置", async () =>
             {
                 var ok = await StpDialog.Confirm(this, "重置全部设置",
-                    "会把配置恢复成出厂状态：主题、笔迹、天气、TTS 参数全部回到默认。\n插件、主题包、截图、名单都不会被删。\n重置后建议重启 SmartTeachPen。",
+                    "主题、笔迹、天气、TTS 参数回到默认，插件、主题包、截图、名单都不动。重启后完全生效。",
                     "重置", "取消");
                 if (!ok) return;
                 try
@@ -897,7 +897,7 @@ public sealed class SettingsWindow : Window
 
         Group("诊断");
         panel.Children.Add(Row("诊断信息",
-            "排查时把这些贴出来就够定位了。",
+            "反馈问题时贴这段就够了。",
             BuildDiagPanel(diag)));
 
         return panel;
@@ -1019,7 +1019,7 @@ public sealed class SettingsWindow : Window
             colors.Children.Add(dot);
         }
         Group("笔迹与橡皮");
-        panel.Children.Add(Row("笔迹颜色", "白色适合深色课件，红色最显眼。", colors, "\uE70F"));
+        panel.Children.Add(Row("笔迹颜色", "深色课件用白色更清楚。", colors, "\uE70F"));
 
         panel.Children.Add(Row("笔宽",
             "1 – 16，压感开启时实际粗细再按压力缩放。",
@@ -1411,7 +1411,7 @@ public sealed class SettingsWindow : Window
         var panel = Page("天气", "数据来自小米天气（跟手机天气同一个源），拿不到时退回 Open-Meteo；缓存写到 data\\weather.json，STI 看板读这份。");
 
         Group("天气数据");
-        panel.Children.Add(Row("在看板显示天气", "关掉后 STI 不再显示天气块，但缓存仍会更新。",
+        panel.Children.Add(Row("在看板显示天气", "关掉后看板不再显示天气块。",
             Toggle(_cfg.WeatherEnabled, on =>
             {
                 _cfg.WeatherEnabled = on;
@@ -1429,7 +1429,7 @@ public sealed class SettingsWindow : Window
             })));
 
         var status = Ui.Label(DescribeWeather(), 12, StpTheme.Brush(P.TextMuted));
-        panel.Children.Add(Row("立即刷新", "拉一次马上看结果；失败会写日志。",
+        panel.Children.Add(Row("立即刷新", "立刻拉一次最新天气。",
             new StackPanel
             {
                 Spacing = 6,
@@ -1470,7 +1470,7 @@ public sealed class SettingsWindow : Window
         panel.Children.Add(Row("主题目录", AppPaths.Themes, TextButton("打开", () => OpenFolder(AppPaths.Themes))));
         panel.Children.Add(Row("配置文件", AppPaths.ConfigFile, TextButton("打开", () => OpenFolder(AppPaths.Config))));
 
-        panel.Children.Add(Row("占用空间", $"当前数据目录 {DirSize(AppPaths.Root)} MB。",
+        panel.Children.Add(Row("占用空间", $"已用 {DirSize(AppPaths.Root)} MB。",
             new StackPanel
             {
                 Orientation = Orientation.Horizontal,
