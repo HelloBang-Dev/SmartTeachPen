@@ -91,9 +91,18 @@ public sealed class InkSurface : Control
 
     private Point ApplySnap(Point p) => Snap?.Invoke(p) ?? p;
 
+    /// <summary>笔类型：粗细倍数 + 透明度。荧光笔要宽且半透，刷子更粗。</summary>
+    private (double Factor, double Alpha) PenStyle() => _cfg.PenType switch
+    {
+        "soft" => (1.25, 1.0),
+        "highlighter" => (3.2, 0.32),
+        "brush" => (1.7, 1.0),
+        _ => (1.0, 1.0)
+    };
+
     private double WidthFor(PointerPoint pt)
     {
-        var baseWidth = _cfg.PenWidth;
+        var baseWidth = _cfg.PenWidth * PenStyle().Factor;
         if (!_cfg.Pressure) return baseWidth;
         // 鼠标没有压力值（固定 0.5），触摸笔才有；鼠标按满宽画，避免越写越细
         var pressure = pt.Properties.Pressure;
@@ -126,12 +135,16 @@ public sealed class InkSurface : Control
             return;
         }
 
+        var style = PenStyle();
+        var color = StpTheme.Parse(_cfg.PenColor, Color.Parse("#FFFF3B30"));
+        if (style.Alpha < 1) color = Color.FromArgb((byte)(style.Alpha * 255), color.R, color.G, color.B);
+
         _current = new Stroke
         {
             Points = new List<Point> { p },
             Widths = new List<double> { WidthFor(pt) },
-            Brush = new SolidColorBrush(StpTheme.Parse(_cfg.PenColor, Color.Parse("#FFFF3B30"))),
-            Width = _cfg.PenWidth
+            Brush = new SolidColorBrush(color),
+            Width = _cfg.PenWidth * style.Factor
         };
         _strokes.Add(_current);
         InvalidateVisual();

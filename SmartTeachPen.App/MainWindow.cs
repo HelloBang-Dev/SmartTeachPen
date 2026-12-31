@@ -21,6 +21,7 @@ public sealed class MainWindow : Window
     private DispatcherTimer? _toastTimer;
     private readonly EscHook _escHook = new();
     private ToolPopupWindow? _tools;
+    private MenuPopupWindow? _menu;
     private RollCallWindow? _roll;
     private FreezeLayer? _freeze;
     private bool _presenting;
@@ -89,9 +90,8 @@ public sealed class MainWindow : Window
     private void Watch()
     {
         if (!IsVisible) return;
-        var handle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        if (handle != IntPtr.Zero && _settings is not { IsVisible: true })
-            NativeMethods.BringToTop(handle);
+        // 整组一起抬：画布 → 笔面板 / 菜单 → 主栏，顺序不能乱，否则面板又被画布压住
+        KeepOnTop();
 
         var cls = NativeMethods.ForegroundClass();
         var presenting = cls is "screenClass" or "PPFrame" or "wpp" ||
@@ -264,7 +264,7 @@ public sealed class MainWindow : Window
             Child = new Grid { Children = { hitArea, stack } }
         };
 
-        root.ContextMenu = BuildMenu();
+        root.AddHandler(InputElement.PointerPressedEvent, OnCapsuleRightClick, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Content = root;
     }
 
@@ -342,7 +342,7 @@ public sealed class MainWindow : Window
             _cfg.CapsuleY = Position.Y;
             _cfg.Save();
         };
-        face.ContextMenu = BuildMenu();
+        face.AddHandler(InputElement.PointerPressedEvent, OnCapsuleRightClick, Avalonia.Interactivity.RoutingStrategies.Tunnel);
 
         Content = face;
     }
@@ -563,8 +563,11 @@ public sealed class MainWindow : Window
     }
 
     private void ToggleAnnotate()
-    {        if (_annotating)
+    {
+        if (_annotating)
         {
+            // 退出批注：批注笔收纳栏跟着收回
+            if (_tools is not null) { _tools.Close(); _tools = null; }
             _layer.Leave();
             _escHook.Uninstall();
             _annotating = false;
@@ -581,6 +584,8 @@ public sealed class MainWindow : Window
             _escHook.Install();
             Build();
             KeepOnTop();
+            // 进批注就把「批注笔」收纳栏摆到主栏左边，跟截图里一样是伸出来的
+            if (_tools is null || !_tools.IsVisible) ToggleTools();
             ShowToast("批注中：Esc 退出 ·「穿透」可操作下面课件");
             Log.Info("进入批注");
         }
@@ -607,6 +612,12 @@ public sealed class MainWindow : Window
         var layer = _layer.Handle;
         if (layer != IntPtr.Zero) NativeMethods.BringToTop(layer);
 
+        // 批注笔收纳栏、右键菜单都要压在画布上面，不然点不动
+        var tools = _tools is { IsVisible: true } ? _tools.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero : IntPtr.Zero;
+        if (tools != IntPtr.Zero) NativeMethods.BringToTop(tools);
+        var menu = _menu is { IsVisible: true } ? _menu.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero : IntPtr.Zero;
+        if (menu != IntPtr.Zero) NativeMethods.BringToTop(menu);
+
         var me = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (me != IntPtr.Zero) NativeMethods.BringToTop(me);
 
@@ -614,24 +625,26 @@ public sealed class MainWindow : Window
         if (settings != IntPtr.Zero) NativeMethods.BringToTop(settings);
     }
 
-    /// <summary>右键主栏也能出菜单，别只靠托盘。</summary>
-    private ContextMenu BuildMenu()
+    /// <summary>右键主栏出菜单：自己画一个置顶小窗，系统 ContextMenu 会被批注画布挡住点不到。</summary>
+    private void OnCapsuleRightClick(object? sender, PointerPressedEventArgs e)
     {
-        var menu = new ContextMenu();
-        var collapse = new MenuItem { Header = _expanded ? "收起收纳栏" : "展开收纳栏" };
-        collapse.Click += (_, _) => ToggleExpand();
-        var settings = new MenuItem { Header = "设置" };
-        settings.Click += (_, _) => OpenSettings();
-        var restart = new MenuItem { Header = "重启" };
-        restart.Click += (_, _) => RestartApp();
-        var exit = new MenuItem { Header = "退出" };
-        exit.Click += (_, _) => App.ExitApp();
-        menu.Items.Add(collapse);
-        menu.Items.Add(settings);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(restart);
-        menu.Items.Add(exit);
-        return menu;
+        var pt = e.GetCurrentPoint(this);
+        if (!pt.Properties.IsRightButtonPressed) return;
+
+        e.Handled = true;
+        if (_menu is not null && _menu.IsVisible) { _menu.Close(); _menu = null; return; }
+
+        _menu = new MenuPopupWindow(new (string, Action)[]
+        {
+            (_expanded ? "收起收纳栏" : "展开收纳栏", ToggleExpand),
+            ("设置", () => OpenSettings()),
+            ("重启", RestartApp),
+            ("退出", App.ExitApp)
+        });
+        _menu.Closed += (_, _) => { _menu = null; KeepOnTop(); };
+        var scaling = (Screens.Primary?.Scaling ?? 1);
+        _menu.ShowAt(new PixelPoint(Position.X - (int)(150 * scaling), Position.Y + (int)(40 * scaling)));
+        KeepOnTop();
     }
 
     private void ToggleEraser()

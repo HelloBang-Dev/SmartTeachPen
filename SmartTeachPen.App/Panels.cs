@@ -2,22 +2,20 @@ using System.Net.Http;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 
 namespace SmartTeachPen.App;
 
-/// <summary>主栏旁边的工具面板：笔宽、橡皮大小。跟着主栏走，不进任务栏。</summary>
-public sealed class ToolPopupWindow : Window
+/// <summary>主栏的右键菜单：自绘一个小窗，能跟着置顶组一起压过批注画布（系统菜单会被画布挡住点不到）。</summary>
+public sealed class MenuPopupWindow : Window
 {
-    private readonly AppSettings _cfg;
-
     private Palette P => StpTheme.Current;
 
-    public ToolPopupWindow(AppSettings cfg)
+    public MenuPopupWindow(IEnumerable<(string Text, Action Act)> items, bool separatorAfterFirst = true)
     {
-        _cfg = cfg;
-        Title = "笔迹参数";
+        Title = "SmartTeachPen 菜单";
         WindowDecorations = Avalonia.Controls.WindowDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
@@ -26,45 +24,184 @@ public sealed class ToolPopupWindow : Window
         CanResize = false;
         SizeToContent = SizeToContent.WidthAndHeight;
         WindowStartupLocation = WindowStartupLocation.Manual;
+        Width = 172;
 
-        var panel = new StackPanel { Spacing = 8 };
+        var list = new StackPanel { Spacing = 0 };
+        var index = 0;
+        foreach (var (text, act) in items)
+        {
+            if (separatorAfterFirst && index == 2)
+                list.Children.Add(new Border
+                {
+                    Height = 1,
+                    Margin = new Thickness(8, 4),
+                    Background = StpTheme.Brush(P.Border)
+                });
 
-        panel.Children.Add(Ui.Label("笔宽", 11, StpTheme.Brush(P.TextMuted)));
-        var pen = new Slider { Minimum = 1, Maximum = 16, Value = _cfg.PenWidth, Width = 190, TickFrequency = 0.2 };
-        var penValue = Ui.Label($"{_cfg.PenWidth:0.0}", 11, StpTheme.Brush(P.Accent));
-        pen.ValueChanged += (_, e) =>
+            var row = new Border
+            {
+                Padding = new Thickness(12, 8),
+                CornerRadius = new CornerRadius(6),
+                Background = Brushes.Transparent,
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = Ui.Label(text, 12.5, StpTheme.Brush(P.Text))
+            };
+            row.PointerEntered += (_, _) => row.Background = StpTheme.Brush(P.SurfaceHover);
+            row.PointerExited += (_, _) => row.Background = Brushes.Transparent;
+            row.PointerReleased += (_, _) =>
+            {
+                Close();
+                act();
+            };
+            list.Children.Add(row);
+            index++;
+        }
+
+        Content = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Background = StpTheme.Brush(P.Surface),
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(4),
+            BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 6, Blur = 20, Color = P.Shadow }),
+            Child = list
+        };
+
+        // 不跟着失焦自动关：批注画布一抢焦点它就瞬间消失，反而更难点
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) Close();
+        };
+    }
+
+    public void ShowAt(PixelPoint point)
+    {
+        Show();
+        Position = point;
+    }
+}
+
+/// <summary>主栏左边的「批注笔」收纳栏：笔迹预览 + 笔类型 + 粗细 + 颜色。跟着主栏走，不进任务栏。</summary>
+public sealed class ToolPopupWindow : Window
+{
+    private readonly AppSettings _cfg;
+    private readonly Avalonia.Controls.Shapes.Path _preview;
+    private readonly TextBlock _penValue;
+    private readonly StackPanel _chips = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+    private readonly WrapPanel _dots = new() { ItemWidth = 34, ItemHeight = 34, Width = 204 };
+
+    private Palette P => StpTheme.Current;
+
+    private static readonly (string Id, string Name)[] PenTypes =
+    {
+        ("hard", "硬笔"), ("soft", "软笔"), ("highlighter", "荧光笔"), ("brush", "刷子")
+    };
+
+    private static readonly string[] PenColors =
+    {
+        "#FFFFFFFF", "#FFFF9500", "#FFFFCC00", "#FF34C759", "#FF32ADE6", "#FFFF2D55",
+        "#FF1B1B1F", "#FF1E3A8A", "#FFFF3B30", "#FF7ED321", "#FF0A84FF", "#FFBF5AF2"
+    };
+
+    public ToolPopupWindow(AppSettings cfg)
+    {
+        _cfg = cfg;
+        Title = "批注笔";
+        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
+        Background = Brushes.Transparent;
+        Topmost = true;
+        ShowInTaskbar = false;
+        CanResize = false;
+        SizeToContent = SizeToContent.Height;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Width = 300;
+
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(Ui.Label("批注笔", 13.5, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+
+        // 笔迹预览：一条正弦笔迹，颜色 / 粗细 / 笔类型都跟着改
+        _preview = new Avalonia.Controls.Shapes.Path
+        {
+            Stroke = StpTheme.Brush(StpTheme.Parse(_cfg.PenColor, Color.Parse("#FFFF3B30"))),
+            StrokeThickness = _cfg.PenWidth,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round,
+            Data = Wave()
+        };
+        panel.Children.Add(new Border
+        {
+            Height = 86,
+            CornerRadius = new CornerRadius(10),
+            Background = StpTheme.Brush(P.SurfaceAlt),
+            Padding = new Thickness(10, 4),
+            Child = new Viewbox { Stretch = Stretch.Uniform, Child = _preview }
+        });
+
+        // 笔类型
+        panel.Children.Add(Ui.Label("笔类型", 11.5, StpTheme.Brush(P.TextMuted)));
+        foreach (var (id, name) in PenTypes)
+        {
+            var chip = Chip(name, _cfg.PenType == id, () =>
+            {
+                _cfg.PenType = id;
+                _cfg.Save();
+                RefreshChips();
+                RefreshPreview();
+            });
+            chip.Tag = id;
+            _chips.Children.Add(chip);
+        }
+        panel.Children.Add(_chips);
+
+        // 粗细
+        var widthHead = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        widthHead.Children.Add(Ui.Label("粗细", 11.5, StpTheme.Brush(P.TextMuted)));
+        _penValue = Ui.Label($"{_cfg.PenWidth:0.0}", 11.5, StpTheme.Brush(P.Accent), FontWeight.SemiBold);
+        widthHead.Children.Add(_penValue);
+        Grid.SetColumn(_penValue, 1);
+        panel.Children.Add(widthHead);
+
+        var widthSlider = new Slider { Minimum = 1, Maximum = 16, Value = _cfg.PenWidth, TickFrequency = 0.2 };
+        widthSlider.ValueChanged += (_, e) =>
         {
             _cfg.PenWidth = Math.Round(e.NewValue, 1);
             _cfg.Save();
-            penValue.Text = $"{_cfg.PenWidth:0.0}";
+            _penValue.Text = $"{_cfg.PenWidth:0.0}";
+            RefreshPreview();
         };
-        panel.Children.Add(new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Children = { pen, penValue }
-        });
+        panel.Children.Add(widthSlider);
 
-        panel.Children.Add(Ui.Label("橡皮大小（面积擦半径）", 11, StpTheme.Brush(P.TextMuted)));
-        var eraser = new Slider { Minimum = 8, Maximum = 120, Value = _cfg.EraserRadius, Width = 190, TickFrequency = 2 };
-        var eraserValue = Ui.Label($"{_cfg.EraserRadius:0}", 11, StpTheme.Brush(P.Accent));
-        eraser.ValueChanged += (_, e) =>
+        // 颜色
+        panel.Children.Add(Ui.Label("颜色", 11.5, StpTheme.Brush(P.TextMuted)));
+        foreach (var hex in PenColors)
         {
-            _cfg.EraserRadius = Math.Round(e.NewValue);
-            _cfg.Save();
-            eraserValue.Text = $"{_cfg.EraserRadius:0}";
-        };
-        panel.Children.Add(new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            Children = { eraser, eraserValue }
-        });
+            var dot = new Border
+            {
+                Width = 26,
+                Height = 26,
+                Margin = new Thickness(0, 2, 8, 2),
+                CornerRadius = new CornerRadius(13),
+                Background = StpTheme.Brush(StpTheme.Parse(hex, Colors.Red)),
+                BorderThickness = new Thickness(2),
+                BorderBrush = StpTheme.Brush(hex.Equals(_cfg.PenColor, StringComparison.OrdinalIgnoreCase) ? P.Accent : P.Border),
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Tag = hex
+            };
+            ToolTip.SetTip(dot, "选这个颜色");
+            dot.PointerReleased += (_, _) =>
+            {
+                _cfg.PenColor = hex;
+                _cfg.Save();
+                RefreshDots();
+                RefreshPreview();
+            };
+            _dots.Children.Add(dot);
+        }
+        panel.Children.Add(_dots);
 
-        var tip = Ui.Label("鼠标没压力，触摸笔才有压感变宽；两个值都是即时生效。", 10.5, StpTheme.Brush(P.TextMuted));
-        tip.TextWrapping = TextWrapping.Wrap;
-        tip.MaxWidth = 210;
-        panel.Children.Add(tip);
+        panel.Children.Add(Ui.Label("橡皮、撤销、清屏在右侧主栏，退出批注模式自动收回。", 10.5, StpTheme.Brush(P.TextMuted)));
 
         Content = new Border
         {
@@ -76,6 +213,70 @@ public sealed class ToolPopupWindow : Window
             BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 8, Blur = 24, Color = P.Shadow }),
             Child = panel
         };
+    }
+
+    /// <summary>预览用的正弦笔迹。</summary>
+    private static Geometry Wave()
+    {
+        var g = new StreamGeometry();
+        using (var ctx = g.Open())
+        {
+            ctx.BeginFigure(new Point(10, 62), false);
+            ctx.CubicBezierTo(new Point(60, 6), new Point(105, 6), new Point(128, 42));
+            ctx.CubicBezierTo(new Point(152, 80), new Point(205, 78), new Point(250, 26));
+            ctx.EndFigure(false);
+        }
+        return g;
+    }
+
+    private void RefreshPreview()
+    {
+        var color = StpTheme.Parse(_cfg.PenColor, Color.Parse("#FFFF3B30"));
+        if (_cfg.PenType == "highlighter") color = Color.FromArgb(120, color.R, color.G, color.B);
+        _preview.Stroke = new SolidColorBrush(color);
+        _preview.StrokeThickness = _cfg.PenType switch
+        {
+            "soft" => _cfg.PenWidth * 1.25,
+            "highlighter" => _cfg.PenWidth * 3.2,
+            "brush" => _cfg.PenWidth * 1.7,
+            _ => _cfg.PenWidth
+        };
+    }
+
+    private void RefreshChips()
+    {
+        foreach (var chip in _chips.Children.OfType<Border>())
+        {
+            var on = (string?)chip.Tag == _cfg.PenType;
+            chip.Background = StpTheme.Brush(on ? P.AccentSoft : Colors.Transparent);
+            chip.BorderBrush = StpTheme.Brush(on ? P.Accent : P.Border);
+            if (chip.Child is TextBlock tb) tb.Foreground = StpTheme.Brush(on ? P.Accent : P.Text);
+        }
+    }
+
+    private void RefreshDots()
+    {
+        foreach (var dot in _dots.Children.OfType<Border>())
+        {
+            var on = ((string?)dot.Tag ?? "").Equals(_cfg.PenColor, StringComparison.OrdinalIgnoreCase);
+            dot.BorderBrush = StpTheme.Brush(on ? P.Accent : P.Border);
+        }
+    }
+
+    private Border Chip(string text, bool on, Action click)
+    {
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(13),
+            Padding = new Thickness(12, 5),
+            Background = StpTheme.Brush(on ? P.AccentSoft : Colors.Transparent),
+            BorderBrush = StpTheme.Brush(on ? P.Accent : P.Border),
+            BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = Ui.Label(text, 12, StpTheme.Brush(on ? P.Accent : P.Text))
+        };
+        border.PointerReleased += (_, _) => click();
+        return border;
     }
 
     /// <summary>贴着主栏左侧弹出。</summary>

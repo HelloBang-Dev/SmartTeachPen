@@ -24,6 +24,8 @@ public sealed class AppSettings
     public bool AutoStart { get; set; }
     public bool TrayHintShown { get; set; }
     public double PenWidth { get; set; } = 3.2;
+    /// <summary>笔类型：hard 硬笔 / soft 软笔 / highlighter 荧光笔 / brush 刷子。</summary>
+    public string PenType { get; set; } = "hard";
     public string PenColor { get; set; } = "#FFFF3B30";
     public bool Pressure { get; set; } = true;
     public double EraserRadius { get; set; } = 26;
