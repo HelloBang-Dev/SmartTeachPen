@@ -15,6 +15,11 @@ public static class Ui
     /// 判断这次按下算不算「按下了」：鼠标看左键，触摸和笔一律算按下。
     /// 大屏上手指/触控笔按下时 IsLeftButtonPressed 是 false，只判左键会导致整屏点不动。
     /// </summary>
+    /// <summary>长按出菜单后，手指抬起时压制按钮的单击，避免顺手触发别的功能。</summary>
+    public static DateTime SuppressClicksUntil;
+
+    public static bool ClickBlocked => DateTime.UtcNow < SuppressClicksUntil;
+
     public static bool IsPress(PointerPressedEventArgs e, Visual v) =>
         e.Pointer.Type is PointerType.Touch or PointerType.Pen ||
         e.GetCurrentPoint(v).Properties.IsLeftButtonPressed;
@@ -112,6 +117,7 @@ public static class Ui
                 e.Handled = true;
                 e.Pointer.Capture(null);
                 if (!_active) Background = Brushes.Transparent;
+                if (ClickBlocked) return;
                 _click();
             };
         }

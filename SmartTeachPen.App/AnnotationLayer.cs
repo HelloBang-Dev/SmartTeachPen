@@ -14,10 +14,23 @@ public sealed class AnnotationLayer : Window
     private readonly InkSurface _ink;
     private readonly RulerOverlay _ruler;
     private readonly Border _frame;
+    private readonly AppSettings _cfg;
     private bool _leaving;
     private bool _clickThrough;
 
     public event Action? ClosedByUser;
+
+    /// <summary>键盘/触控工具切换要回传给主栏（让主栏按钮状态跟着变）。</summary>
+    public event Action? ToolChanged;
+
+    /// <summary>E 键：让主栏那套「橡皮」开关走一遍，状态才一致。</summary>
+    public event Action? ToggleEraserRequested;
+
+    /// <summary>R 键：切尺规。</summary>
+    public event Action? ToggleRulerRequested;
+
+    private bool _eraserBeforeSpace;
+    private bool _spaceHeld;
 
     public AnnotationLayer(AppSettings cfg)
     {
@@ -32,6 +45,8 @@ public sealed class AnnotationLayer : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
 
         _ink = new InkSurface(cfg);
+        _cfg = cfg;
+        _ink.PenWidthChanged += w => PenWidthChanged?.Invoke(w);
         _ruler = new RulerOverlay(cfg);
         _ink.Ruler = _ruler;
         _ink.Snap = p => _ruler.Snap(p);
@@ -44,20 +59,145 @@ public sealed class AnnotationLayer : Window
         };
 
         Content = _frame;
-        KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape)
-            {
-                Leave();
-                ClosedByUser?.Invoke();
-            }
-        };
+        AddHandler(KeyDownEvent, OnKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+        KeyUp += OnKeyUp;
         Closed += (_, _) =>
         {
             if (!_leaving) ClosedByUser?.Invoke();
         };
         Opened += (_, _) => _ruler.ResetPosition();
     }
+
+    private static readonly string[] Colors =
+    {
+        "#FFFF3B30", "#FFFF9500", "#FFFFCC00", "#FF34C759",
+        "#FF0A84FF", "#FFBF5AF2", "#FFFFFFFF", "#FF1B1B1F"
+    };
+
+    private void OnKeyDown(object? sender, KeyEventArgs e)
+    {
+        var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
+        switch (e.Key)
+        {
+            case Key.Escape:
+                Leave();
+                ClosedByUser?.Invoke();
+                e.Handled = true;
+                return;
+
+            case Key.Z when ctrl && shift:
+            case Key.Y when ctrl:
+                _ink.Redo();
+                e.Handled = true;
+                return;
+
+            case Key.Z when ctrl:
+                _ink.Undo();
+                e.Handled = true;
+                return;
+
+            case Key.Delete:
+            case Key.Back:
+                _ink.Clear();
+                e.Handled = true;
+                return;
+
+            case Key.E:
+                ToggleEraserRequested?.Invoke();
+                e.Handled = true;
+                return;
+
+            case Key.P:
+                _ink.SetEraser(false);
+                _cfg.PenType = "pen";
+                ToolChanged?.Invoke();
+                e.Handled = true;
+                return;
+
+            case Key.H:
+                _ink.SetEraser(false);
+                _cfg.PenType = "highlighter";
+                ToolChanged?.Invoke();
+                e.Handled = true;
+                return;
+
+            case Key.B:
+                _ink.SetEraser(false);
+                _cfg.PenType = "brush";
+                ToolChanged?.Invoke();
+                e.Handled = true;
+                return;
+
+            case Key.S:
+                _ink.SetEraser(false);
+                _cfg.PenType = "soft";
+                ToolChanged?.Invoke();
+                e.Handled = true;
+                return;
+
+            case Key.R:
+                ToggleRulerRequested?.Invoke();
+                e.Handled = true;
+                return;
+
+            case Key.OemOpenBrackets:
+            case Key.Subtract:
+                _cfg.PenWidth = Math.Clamp(_cfg.PenWidth - 1.5, 1, 40);
+                _cfg.Save();
+                ToolChanged?.Invoke();
+                e.Handled = true;
+                return;
+
+            case Key.OemCloseBrackets:
+            case Key.Add:
+                _cfg.PenWidth = Math.Clamp(_cfg.PenWidth + 1.5, 1, 40);
+                _cfg.Save();
+                ToolChanged?.Invoke();
+                e.Handled = true;
+                return;
+
+            case Key.Space:
+                if (_spaceHeld) return;
+                _spaceHeld = true;
+                _eraserBeforeSpace = _ink.IsErasing;
+                _ink.SetEraser(true);
+                e.Handled = true;
+                return;
+        }
+
+        // 1-8 直接换颜色
+        var idx = e.Key switch
+        {
+            Key.D1 or Key.NumPad1 => 0,
+            Key.D2 or Key.NumPad2 => 1,
+            Key.D3 or Key.NumPad3 => 2,
+            Key.D4 or Key.NumPad4 => 3,
+            Key.D5 or Key.NumPad5 => 4,
+            Key.D6 or Key.NumPad6 => 5,
+            Key.D7 or Key.NumPad7 => 6,
+            Key.D8 or Key.NumPad8 => 7,
+            _ => -1
+        };
+        if (idx < 0) return;
+        _cfg.PenColor = Colors[idx];
+        _cfg.Save();
+        ToolChanged?.Invoke();
+        e.Handled = true;
+    }
+
+    private void OnKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Space || !_spaceHeld) return;
+        _spaceHeld = false;
+        // 松手恢复按空格之前的笔 / 橡皮状态
+        if (!_eraserBeforeSpace) _ink.SetEraser(false);
+        e.Handled = true;
+    }
+
+    /// <summary>滚轮调了粗细：把数字回给主栏弹个提示。</summary>
+    public event Action<double>? PenWidthChanged;
 
     /// <summary>铺满主屏工作区（留任务栏），不能用 FullScreen —— 那样任务栏点不到。</summary>
     public void FitToWorkArea()
@@ -79,6 +219,7 @@ public sealed class AnnotationLayer : Window
         if (Handle != IntPtr.Zero) NativeMethods.TakeFocus(Handle);
         Activate();
         Focus();
+        _ink.Focus();   // 键盘要有个焦点元素，否则快捷键一个都收不到
     }
 
     public void Leave()
@@ -88,6 +229,8 @@ public sealed class AnnotationLayer : Window
     }
 
     public void Undo() => _ink.Undo();
+
+    public void Redo() => _ink.Redo();
 
     public void Clear() => _ink.Clear();
 

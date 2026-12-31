@@ -25,12 +25,19 @@ public sealed class InkSurface : Control
     private readonly AppSettings _cfg;
     private readonly List<Stroke> _strokes = new();
     private readonly Stack<List<Stroke>> _history = new();
+    private readonly Stack<List<Stroke>> _redo = new();
+    private bool _penDown;
+    private DateTime _penUpAt = DateTime.MinValue;
+    private bool _tempErase;
     private Stroke? _current;
     private bool _drawing;
     private bool _eraser;
     private Point? _pointer;
 
-    public bool IsErasing => _eraser;
+    public bool IsErasing => _eraser || _tempErase;
+
+    /// <summary>滚轮调粗细后通知外面（好让主栏/气泡同步）。</summary>
+    public event Action<double>? PenWidthChanged;
 
     /// <summary>尺规吸附：给一个画布坐标，返回吸附后的坐标（null = 不吸附）。</summary>
     public Func<Point, Point?>? Snap { get; set; }
@@ -64,11 +71,26 @@ public sealed class InkSurface : Control
     public void Undo()
     {
         if (_history.Count == 0) return;
+        _redo.Push(_strokes.ToList());
         var prev = _history.Pop();
         _strokes.Clear();
         _strokes.AddRange(prev);
         InvalidateVisual();
     }
+
+    /// <summary>重做：撤销掉的笔画再放回来。</summary>
+    public void Redo()
+    {
+        if (_redo.Count == 0) return;
+        _history.Push(_strokes.ToList());
+        var next = _redo.Pop();
+        _strokes.Clear();
+        _strokes.AddRange(next);
+        InvalidateVisual();
+    }
+
+    public bool CanUndo => _history.Count > 0;
+    public bool CanRedo => _redo.Count > 0;
 
     public void Clear()
     {
@@ -157,6 +179,7 @@ public sealed class InkSurface : Control
 
     private void PushHistory()
     {
+        _redo.Clear();
         _history.Push(_strokes.ToList());
         if (_history.Count > 100) // 别无限长
         {
@@ -191,8 +214,15 @@ public sealed class InkSurface : Control
     private void OnPressed(object? sender, PointerPressedEventArgs e)
     {
         var pt = e.GetCurrentPoint(this);
-        if (!Ui.IsPress(e, this)) return;
+        var right = pt.Properties.IsRightButtonPressed;
 
+        // 笔优先：笔在写的时候，手掌/手指按到屏幕不算数
+        if (e.Pointer.Type == PointerType.Pen) _penDown = true;
+        else if (e.Pointer.Type == PointerType.Touch && (_penDown || (DateTime.UtcNow - _penUpAt).TotalMilliseconds < 400)) return;
+
+        if (!right && !Ui.IsPress(e, this)) return;
+
+        _tempErase = right;   // 右键按住就是橡皮，跟 Inkeys 一样顺手擦
         Focus();
         if (Ruler is not null && Ruler.HitBody(e.GetPosition(this)))
         {
@@ -206,7 +236,7 @@ public sealed class InkSurface : Control
         e.Pointer.Capture(this);
         var p = ApplySnap(e.GetPosition(this));
 
-        if (_eraser)
+        if (_eraser || _tempErase)
         {
             EraseAt(e.GetPosition(this));
             return;
@@ -242,7 +272,7 @@ public sealed class InkSurface : Control
             return;
         }
 
-        if (_eraser)
+        if (_eraser || _tempErase)
         {
             EraseAt(raw);
             InvalidateVisual();
@@ -269,7 +299,14 @@ public sealed class InkSurface : Control
             return;
         }
         EndStroke();
+        _tempErase = false;
+        if (e.Pointer.Type == PointerType.Pen)
+        {
+            _penDown = false;
+            _penUpAt = DateTime.UtcNow;
+        }
         e.Pointer.Capture(null);
+        InvalidateVisual();
     }
 
     private void EndStroke()
@@ -286,7 +323,11 @@ public sealed class InkSurface : Control
             e.Handled = true;
             return;
         }
-        base.OnPointerWheelChanged(e);
+        var step = e.Delta.Y > 0 ? 1.5 : -1.5;
+        _cfg.PenWidth = Math.Clamp(_cfg.PenWidth + step, 1, 40);
+        _cfg.Save();
+        PenWidthChanged?.Invoke(_cfg.PenWidth);
+        e.Handled = true;
     }
 
     private void EraseAt(Point p)

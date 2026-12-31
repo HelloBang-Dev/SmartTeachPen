@@ -18,6 +18,11 @@ public sealed class MainWindow : Window
     private PixelPoint _pressPos;
     private bool _capsuleDragging;
     private Point _capsuleFrom;
+    private bool _capsuleTouch;
+    private Point _lpStart;
+    private bool _lpArmed;
+    private int _lpToken;
+    private bool _lpFired;
     private SettingsWindow? _settings;
     private ToastWindow? _toast;
     private DispatcherTimer? _toastTimer;
@@ -55,6 +60,17 @@ public sealed class MainWindow : Window
         };
         // 批注层一被激活就会跑到主栏上面，主栏必须马上压回去，否则按钮点不到
         _layer.Activated += (_, _) => KeepOnTop();
+
+        // 键盘改笔/色/粗细后，主栏与收纳栏跟着重建，状态不会对不上
+        _layer.ToolChanged += () =>
+        {
+            Build();
+            if (_tools is { IsVisible: true }) { _tools.Close(); _tools = null; ToggleTools(); }
+            KeepOnTop();
+        };
+        _layer.ToggleEraserRequested += ToggleEraser;
+        _layer.ToggleRulerRequested += ToggleRuler;
+        _layer.PenWidthChanged += w => ShowToast($"笔粗 {w:0.#}");
 
         Title = "SmartTeachPen";
         Icon = AppIcons.Window;
@@ -228,6 +244,10 @@ public sealed class MainWindow : Window
             }
         }
 
+        // 触屏也能开菜单：多一颗显式的「更多」，不依赖右键/长按
+        var more = new Ui.CapButton("\uE712", "更多", ShowCapsuleMenu, _cfg.Scale, P);
+        stack.Children.Add(more);
+
         // 收尾那颗品牌圆牌：竖条时它不是排在胶囊里，而是盖在胶囊底边上（盖子），
         // 圆牌收在胶囊下半圆里：不透明的地方被胶囊自己的圆角包住，底下没有方角边框露出来
         var badge = LogoBadge();
@@ -278,6 +298,7 @@ public sealed class MainWindow : Window
         };
 
         root.AddHandler(InputElement.PointerPressedEvent, OnCapsuleRightClick, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        HookLongPress(root);
         Content = root;
         Dispatcher.UIThread.Post(ClampOnScreen, DispatcherPriority.Loaded);
     }
@@ -349,6 +370,7 @@ public sealed class MainWindow : Window
         face.PointerReleased += (_, e) => CapsuleRelease(e);
         face.AddHandler(InputElement.PointerPressedEvent, OnCapsuleRightClick, Avalonia.Interactivity.RoutingStrategies.Tunnel);
 
+        HookLongPress(face);
         Content = face;
     }
 
@@ -618,12 +640,43 @@ public sealed class MainWindow : Window
     /// 主栏自己处理拖动：按下记住起点，按住移动才挪窗，松手时位置没变才算一次点击。
     /// 不用 BeginMoveDrag——它会进入系统拖窗循环，松手事件被吃掉，点圆牌就展不开。
     /// </summary>
+    private void HookLongPress(Control root)
+    {
+        root.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            if (!Ui.IsPress(e, this)) return;
+            _lpStart = e.GetPosition(this);
+            _lpArmed = true;
+            var token = ++_lpToken;
+            Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+            {
+                if (_lpToken != token || !_lpArmed) return;
+                _lpFired = true;
+                Log.Info("主栏长按 → 菜单");
+                ShowCapsuleMenu();
+            }, TimeSpan.FromMilliseconds(480));
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+
+        root.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (!_lpArmed) return;
+            var p = e.GetPosition(this);
+            if (Math.Abs(p.X - _lpStart.X) + Math.Abs(p.Y - _lpStart.Y) > 10) StopLongPress();
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+
+        root.AddHandler(InputElement.PointerReleasedEvent, (_, _) => StopLongPress(),
+            Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+    }
+
+    private void StopLongPress() => _lpArmed = false;
+
     private void CapsulePress(PointerPressedEventArgs e, Control owner)
     {
         if (!Ui.IsPress(e, this)) return;
         _pressPos = Position;
         _capsuleFrom = e.GetPosition(this);
         _capsuleDragging = true;
+        _capsuleTouch = e.Pointer.Type is PointerType.Touch or PointerType.Pen;
         e.Pointer.Capture(owner);
     }
 
@@ -634,7 +687,8 @@ public sealed class MainWindow : Window
         var scale = RenderScaling <= 0 ? 1 : RenderScaling;
         var dx = (p.X - _capsuleFrom.X) * scale;
         var dy = (p.Y - _capsuleFrom.Y) * scale;
-        if (Math.Abs(dx) < 3 && Math.Abs(dy) < 3) return;
+        var threshold = _capsuleTouch ? 10 : 3;
+        if (Math.Abs(dx) < threshold && Math.Abs(dy) < threshold) return;
         Position = new PixelPoint((int)(_pressPos.X + dx), (int)(_pressPos.Y + dy));
     }
 
@@ -643,6 +697,7 @@ public sealed class MainWindow : Window
         if (!_capsuleDragging) return;
         _capsuleDragging = false;
         e.Pointer.Capture(null);
+        if (_lpFired) { _lpFired = false; return; }
         if (Position == _pressPos) ToggleExpand();
         _cfg.CapsuleX = Position.X;
         _cfg.CapsuleY = Position.Y;
@@ -703,6 +758,14 @@ public sealed class MainWindow : Window
         e.Handled = true;
         if (_menu is not null && _menu.IsVisible) { _menu.Close(); _menu = null; return; }
 
+        ShowCapsuleMenu();
+    }
+
+    private void ShowCapsuleMenu()
+    {
+        if (_menu is not null && _menu.IsVisible) { _menu.Close(); _menu = null; return; }
+        Ui.SuppressClicksUntil = DateTime.UtcNow.AddMilliseconds(700);
+        Log.Info("主栏菜单：展开");
         _menu = new MenuPopupWindow(new (string, Action)[]
         {
             (_expanded ? "收起收纳栏" : "展开收纳栏", ToggleExpand),
