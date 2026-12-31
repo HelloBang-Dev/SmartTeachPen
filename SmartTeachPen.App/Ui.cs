@@ -18,6 +18,34 @@ public static class Ui
     /// <summary>长按出菜单后，手指抬起时压制按钮的单击，避免顺手触发别的功能。</summary>
     public static DateTime SuppressClicksUntil;
 
+    /// <summary>主栏按钮下方是否显示短标题（Inkeys 那种图标 + 文字）。</summary>
+    public static bool ShowCaptions;
+
+    public static string ShortForTip(string tip) => ShortTip(tip);
+
+    private static string ShortTip(string tip)
+    {
+        if (tip.Contains("拖动")) return "移动";
+        if (tip.Contains("点名")) return "点名";
+        if (tip.Contains("天气")) return "天气";
+        if (tip.Contains("拦截")) return "拦截";
+        if (tip.Contains("黑板")) return "黑板贴";
+        if (tip.Contains("工具")) return "工具";
+        if (tip.Contains("橡皮")) return "橡皮";
+        if (tip.Contains("批注")) return "批注";
+        if (tip.Contains("清屏")) return "清屏";
+        if (tip.Contains("撤销")) return "撤销";
+        if (tip.Contains("恢复")) return "恢复";
+        if (tip.Contains("尺规")) return "尺规";
+        if (tip.Contains("截图")) return "截图";
+        if (tip.Contains("定格")) return "定格";
+        if (tip.Contains("穿透")) return "穿透";
+        if (tip.Contains("更多")) return "更多";
+        if (tip.Contains("工具")) return "工具";
+        var cut = tip.Split('（', '(')[0].Trim();
+        return cut.Length <= 3 ? cut : cut[..3];
+    }
+
     public static bool ClickBlocked => DateTime.UtcNow < SuppressClicksUntil;
 
     public static bool IsPress(PointerPressedEventArgs e, Visual v) =>
@@ -73,15 +101,16 @@ public static class Ui
 
         public string Text { get; }
 
-        public CapButton(string glyph, string tip, Action click, double s, Palette palette, bool accentWhenActive = false)
+        public CapButton(string glyph, string tip, Action click, double s, Palette palette, bool accentWhenActive = false, string? caption = null)
         {
+            if (caption is null && ShowCaptions) caption = ShortTip(tip);
             _palette = palette;
             _click = click;
             _accentWhenActive = accentWhenActive;
             Text = tip;
 
             Width = 64 * s;
-            Height = 46 * s;
+            Height = (caption is null ? 46 : 60) * s;
             CornerRadius = new CornerRadius(14 * s);
             Background = Brushes.Transparent;
             HorizontalAlignment = HorizontalAlignment.Center;
@@ -89,15 +118,41 @@ public static class Ui
             Cursor = new Cursor(StandardCursorType.Hand);
             _normalGlyph = StpTheme.Brush(palette.Text);
 
-            Child = new TextBlock
+            var glyphBlock = new TextBlock
             {
                 Text = glyph,
                 FontFamily = GlyphFont,
-                FontSize = 18 * s,
+                FontSize = (caption is null ? 18 : 16) * s,
                 Foreground = _normalGlyph,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
+
+            if (caption is null)
+            {
+                Child = glyphBlock;
+            }
+            else
+            {
+                Child = new StackPanel
+                {
+                    Spacing = 1 * s,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        glyphBlock,
+                        new TextBlock
+                        {
+                            Text = caption,
+                            FontFamily = TextFont,
+                            FontSize = 9.5 * s,
+                            Foreground = StpTheme.Brush(palette.TextMuted),
+                            HorizontalAlignment = HorizontalAlignment.Center
+                        }
+                    }
+                };
+            }
 
             PointerEntered += (_, _) => { if (!_active) Background = StpTheme.Brush(palette.SurfaceHover); };
             PointerExited += (_, _) => { if (!_active) Background = Brushes.Transparent; if (_pressed) _pressed = false; };
@@ -131,6 +186,8 @@ public static class Ui
                 Background = value && _accentWhenActive ? StpTheme.Brush(_palette.AccentSoft) : Brushes.Transparent;
                 if (Child is TextBlock tb)
                     tb.Foreground = value && _accentWhenActive ? StpTheme.Brush(_palette.Accent) : _normalGlyph;
+                else if (Child is StackPanel sp && sp.Children.Count > 0 && sp.Children[0] is TextBlock g)
+                    g.Foreground = value && _accentWhenActive ? StpTheme.Brush(_palette.Accent) : _normalGlyph;
             }
         }
     }

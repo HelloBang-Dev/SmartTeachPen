@@ -186,6 +186,7 @@ public sealed class MainWindow : Window
 
     private void Build()
     {
+        Ui.ShowCaptions = _cfg.CapsuleLabels;
         // 收纳态：整条收成一颗圆牌（logo + SmartTeachPen BETA），点一下展开，按住能拖
         if (!_presenting && !_expanded && !_annotating)
         {
@@ -409,15 +410,38 @@ public sealed class MainWindow : Window
     private Border IconCap(Control icon, string tip, Action click, bool accentWhenActive = false, bool active = false)
     {
         var normal = StpTheme.Brush(P.Text);
+        Control inner = icon;
+        if (Ui.ShowCaptions)
+        {
+            inner = new StackPanel
+            {
+                Spacing = 1 * _cfg.Scale,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    icon,
+                    new TextBlock
+                    {
+                        Text = Ui.ShortForTip(tip),
+                        FontFamily = Ui.TextFont,
+                        FontSize = 9.5 * _cfg.Scale,
+                        Foreground = StpTheme.Brush(P.TextMuted),
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    }
+                }
+            };
+        }
+
         var border = new Border
         {
             Width = 64 * _cfg.Scale,
-            Height = 46 * _cfg.Scale,
+            Height = (Ui.ShowCaptions ? 60 : 46) * _cfg.Scale,
             CornerRadius = new CornerRadius(14 * _cfg.Scale),
             Background = active && accentWhenActive ? StpTheme.Brush(P.AccentSoft) : Brushes.Transparent,
             HorizontalAlignment = HorizontalAlignment.Center,
             Cursor = new Cursor(StandardCursorType.Hand),
-            Child = icon
+            Child = inner
         };
         ToolTip.SetTip(border, tip);
 

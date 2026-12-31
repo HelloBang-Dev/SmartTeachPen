@@ -20,6 +20,9 @@ public sealed class AppSettings
     /// <summary>主栏里隐藏掉的组件 id，默认全部显示。</summary>
     public List<string> CapsuleHidden { get; set; } = new();
 
+    /// <summary>主栏按钮下方显示文字标题（Inkeys 那种图标 + 文字）。</summary>
+    public bool CapsuleLabels { get; set; } = true;
+
     // ---- 行为 ----
     public bool AutoStart { get; set; }
     public bool TrayHintShown { get; set; }
