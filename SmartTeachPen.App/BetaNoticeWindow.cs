@@ -1,6 +1,6 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -9,66 +9,46 @@ using Avalonia.Platform;
 namespace SmartTeachPen.App;
 
 /// <summary>
-/// 预览版提示：启动时先弹这一张，版式照 ClassIsland 的「欢迎使用 xx Preview」。
-/// 没有系统标题栏（自绘一条），不能最大/最小化，只有右上关闭和「我已知晓」两个出口，
-/// 两个出口都先记下「已确认这个版本」，再由 App 重启进程。
+/// 预览版提示：照 ClassIsland 的「欢迎使用 xx Preview」那张窗做。
+/// 用系统标题栏（左上写应用名、右上就一个关闭），并在 Opened 里把最小化/最大化按钮和对应系统菜单项都关掉；
+/// 界面只留一个「我已知晓」。关窗和点按钮都算确认，由 App 记版本号后重启进程。
 /// </summary>
 public sealed class BetaNoticeWindow : Window
 {
-    private static readonly IBrush BarBg = new SolidColorBrush(Color.Parse("#FFF3F3F3"));
-    private static readonly IBrush PageBg = Brushes.White;
-    private static readonly IBrush Ink = new SolidColorBrush(Color.Parse("#FF1A1A1A"));
-    private static readonly IBrush InkSoft = new SolidColorBrush(Color.Parse("#FF444444"));
-    private static readonly IBrush Accent = new SolidColorBrush(Color.Parse("#FF0078D4"));
+    private const int GwlStyle = -16;
+    private const int WsMinimizeBox = 0x00020000;
+    private const int WsMaximizeBox = 0x00010000;
+    private const uint ScSize = 0xF000;
+    private const uint ScMinimize = 0xF020;
+    private const uint ScMaximize = 0xF030;
+    private const uint MfByCommand = 0x00000000;
+    private const uint MfGrayed = 0x00000001;
 
-    private Point _dragFrom;
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int index);
+    [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int index, int value);
+    [DllImport("user32.dll")] private static extern IntPtr GetSystemMenu(IntPtr hWnd, bool revert);
+    [DllImport("user32.dll")] private static extern bool EnableMenuItem(IntPtr hMenu, uint item, uint enable);
+    [DllImport("user32.dll")] private static extern bool DrawMenuBar(IntPtr hWnd);
+
+    private static readonly IBrush PageBg = Brushes.White;
+    private static readonly IBrush BarBg = new SolidColorBrush(Color.Parse("#FFF3F3F3"));
+    private static readonly IBrush Ink = new SolidColorBrush(Color.Parse("#FF1A1A1A"));
+    private static readonly IBrush Accent = new SolidColorBrush(Color.Parse("#FF0078D4"));
 
     public BetaNoticeWindow()
     {
-        Width = 720;
-        Height = 250;
-        CanResize = false;
-        WindowDecorations = WindowDecorations.None;
-        ShowInTaskbar = true;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = BarBg;
         Title = "SmartTeachPen";
-
-        var titleBar = new Grid
+        SizeToContent = SizeToContent.Manual;
+        ClientSize = new Size(720, 250);
+        CanResize = false;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Background = PageBg;
+        FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI Variable Text, Segoe UI");
+        try
         {
-            Height = 32,
-            Background = BarBg,
-            ColumnDefinitions = new ColumnDefinitions("*,Auto")
-        };
-        titleBar.Children.Add(new TextBlock
-        {
-            Text = "SmartTeachPen",
-            FontSize = 11.5,
-            Foreground = InkSoft,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 0, 0)
-        });
-        var close = new Button
-        {
-            Content = new TextBlock { Text = "\u2715", FontSize = 11, Foreground = InkSoft },
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Width = 46,
-            Height = 32,
-            Padding = new Thickness(0),
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Cursor = new Cursor(StandardCursorType.Hand)
-        };
-        close.Click += (_, _) => Close();
-        Grid.SetColumn(close, 1);
-        titleBar.Children.Add(close);
-        titleBar.PointerPressed += (_, e) =>
-        {
-            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-            _dragFrom = e.GetPosition(this);
-            BeginMoveDrag(e);
-        };
+            Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://SmartTeachPen/Assets/AppLogo.ico")));
+        }
+        catch { }
 
         var logo = new Image
         {
@@ -111,14 +91,10 @@ public sealed class BetaNoticeWindow : Window
             Margin = new Thickness(0, 16, 0, 0)
         };
 
-        var content = new Border
+        var content = new StackPanel
         {
-            Background = PageBg,
-            Child = new StackPanel
-            {
-                Margin = new Thickness(24, 14, 24, 0),
-                Children = { heading, body }
-            }
+            Margin = new Thickness(24, 14, 24, 0),
+            Children = { heading, body }
         };
 
         var ok = new Button
@@ -127,32 +103,54 @@ public sealed class BetaNoticeWindow : Window
             Background = Accent,
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(4),
-            Height = 38,
+            Height = 34,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(24, 9, 24, 9),
-            Cursor = new Cursor(StandardCursorType.Hand)
+            VerticalContentAlignment = VerticalAlignment.Center
         };
         ok.Click += (_, _) => Close();
 
-        var footer = new Grid { Background = BarBg, Children = { ok } };
+        var footer = new Border
+        {
+            Background = BarBg,
+            Padding = new Thickness(24, 10, 24, 10),
+            Child = ok
+        };
 
         var root = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
-            Children = { titleBar, content, footer }
+            RowDefinitions = new RowDefinitions("*,Auto"),
+            Children = { content, footer }
         };
-        Grid.SetRow(titleBar, 0);
-        Grid.SetRow(content, 1);
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(content, 0);
+        Grid.SetRow(footer, 1);
+        Content = root;
 
-        Content = new Border
+        Opened += (_, _) =>
         {
-            Background = BarBg,
-            BorderBrush = new SolidColorBrush(Color.Parse("#FFD6D6D6")),
-            BorderThickness = new Thickness(1),
-            Child = root
+            LockChrome();
+            Log.Info("预览版提示窗口已打开");
         };
+    }
+
+    /// <summary>去掉最小化/最大化：标题栏只留关闭，系统菜单里对应三项也灰掉。</summary>
+    private void LockChrome()
+    {
+        var h = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (h == IntPtr.Zero) return;
+        try
+        {
+            var style = GetWindowLong(h, GwlStyle);
+            SetWindowLong(h, GwlStyle, style & ~(WsMinimizeBox | WsMaximizeBox));
+            var menu = GetSystemMenu(h, false);
+            if (menu != IntPtr.Zero)
+            {
+                EnableMenuItem(menu, ScMinimize, MfByCommand | MfGrayed);
+                EnableMenuItem(menu, ScMaximize, MfByCommand | MfGrayed);
+                EnableMenuItem(menu, ScSize, MfByCommand | MfGrayed);
+                DrawMenuBar(h);
+            }
+        }
+        catch { }
     }
 }
