@@ -12,6 +12,7 @@ namespace SmartTeachPen.App;
 public sealed class AnnotationLayer : Window
 {
     private readonly InkSurface _ink;
+    private readonly ShapeLayer _shapes;
     private readonly RulerOverlay _ruler;
     private readonly Border _frame;
     private readonly AppSettings _cfg;
@@ -47,15 +48,17 @@ public sealed class AnnotationLayer : Window
         _ink = new InkSurface(cfg);
         _cfg = cfg;
         _ink.PenWidthChanged += w => PenWidthChanged?.Invoke(w);
+        _shapes = new ShapeLayer();
         _ruler = new RulerOverlay(cfg);
         _ink.Ruler = _ruler;
+        _ink.Shapes = _shapes;
         _ink.Snap = p => _ruler.Snap(p);
 
         _frame = new Border
         {
             BorderBrush = StpTheme.Brush(StpTheme.WithAlpha(StpTheme.Current.Accent, 0x55), 0x55),
             BorderThickness = new Thickness(2),
-            Child = new Grid { Children = { _ink, _ruler } }
+            Child = new Grid { Children = { _shapes, _ink, _ruler } }
         };
 
         Content = _frame;
@@ -249,7 +252,7 @@ public sealed class AnnotationLayer : Window
 
     public IntPtr Handle => TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
 
-    /// <summary>尺规：off / line / protractor。</summary>
+    /// <summary>尺规：off / line / tri45 / tri60 / protractor / compass。</summary>
     public void SetRuler(string mode)
     {
         _ruler.SetMode(mode);
@@ -257,6 +260,59 @@ public sealed class AnnotationLayer : Window
     }
 
     public string RulerMode => _ruler.Mode;
+
+    /// <summary>形状：null 表示不画，点一下图形可以拖动。</summary>
+    public void SetShapeKind(ShapeKind? kind)
+    {
+        _shapes.SetActive(kind);
+    }
+
+    public ShapeKind? ShapeKind => _shapes.ActiveKind;
+
+    private Color _shapeColor = Color.Parse("#FF3B30");
+    private double _shapeWidth = 3;
+    private bool _shapeFill;
+    private string _shapeHex = "#FFFF3B30";
+
+    public void SetShapeStyle(Color color, double width, bool fill)
+    {
+        _shapeColor = color;
+        _shapeWidth = width;
+        _shapeFill = fill;
+        _shapeHex = $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
+        _shapes.Stroke = color;
+        _shapes.StrokeWidth = width;
+        _shapes.Fill = fill;
+    }
+
+    public Color ShapeColor => _shapeColor;
+    public double ShapeWidth => _shapeWidth;
+    public bool ShapeFill => _shapeFill;
+    public string ShapeColorHex => _shapeHex;
+
+    public void AddFunction(FnPlot plot)
+    {
+        _shapes.Add(plot);
+        _layerRefresh();
+    }
+
+    public void AddShape(ShapeObj shape)
+    {
+        _shapes.Add(shape);
+        _layerRefresh();
+    }
+
+    private void _layerRefresh() => _shapes.InvalidateVisual();
+
+    public void ClearShapes() => _shapes.Clear();
+
+    public void UndoShape() => _shapes.RemoveLast();
+
+    public int ShapeCount => _shapes.Count;
+
+    public void SetCompassRadius(double r) => _ruler.SetRadius(r);
+
+    public double CompassRadius => _ruler.Radius;
 
     /// <summary>穿透：批注层不吃鼠标，能一边留着批注一边点下面的课件。</summary>
     public void SetClickThrough(bool on)
@@ -266,3 +322,12 @@ public sealed class AnnotationLayer : Window
         _frame.IsVisible = !on;
     }
 }
+
+
+
+
+
+
+
+
+

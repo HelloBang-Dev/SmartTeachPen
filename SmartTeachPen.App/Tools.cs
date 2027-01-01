@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -17,8 +18,9 @@ public sealed class RulerOverlay : Control
 {
     private readonly AppSettings _cfg;
     private Point _center;
-    private double _angle; // 角度制
+    private double _angle;     // 角度制
     private bool _dragging;
+    private double _radius = 220;
 
     public RulerOverlay(AppSettings cfg)
     {
@@ -31,9 +33,13 @@ public sealed class RulerOverlay : Control
     /// <summary>直尺长度（DIP）。</summary>
     public double LineLength { get; set; } = 1200;
 
+    public double Radius => _radius;
+
+    private static readonly string[] Kinds = { "off", "line", "tri45", "tri60", "protractor", "compass" };
+
     public void SetMode(string mode)
     {
-        Mode = mode is "line" or "protractor" ? mode : "off";
+        Mode = Kinds.Contains(mode) ? mode : "off";
         if (Mode == "off") return;
         if (_center == default)
         {
@@ -47,24 +53,34 @@ public sealed class RulerOverlay : Control
     {
         _center = new Point(Bounds.Width / 2, Bounds.Height / 2);
         _angle = 0;
+        _radius = 220;
         InvalidateVisual();
     }
 
     /// <summary>这一下点是不是落在尺子本体上（落上了就拖尺子，不是就画线）。</summary>
     public bool HitBody(Point p)
     {
-        if (Mode == "off") return false;
-        if (Mode == "line")
+        switch (Mode)
         {
-            var rad = _angle * Math.PI / 180;
-            var dir = new Vector(Math.Cos(rad), Math.Sin(rad));
-            var rel = p - _center;
-            var along = rel.X * dir.X + rel.Y * dir.Y;
-            var normal = Math.Abs(rel.X * -dir.Y + rel.Y * dir.X);
-            return Math.Abs(along) <= LineLength / 2 && normal <= 36;
+            case "off":
+                return false;
+            case "line":
+            {
+                var rad = _angle * Math.PI / 180;
+                var dir = new Vector(Math.Cos(rad), Math.Sin(rad));
+                var rel = p - _center;
+                var along = rel.X * dir.X + rel.Y * dir.Y;
+                var normal = Math.Abs(rel.X * -dir.Y + rel.Y * dir.X);
+                return Math.Abs(along) <= LineLength / 2 && normal <= 36;
+            }
+            case "tri45":
+            case "tri60":
+                return InTriangle(p);
+            case "compass":
+                return Dist(p) <= 26 || Math.Abs(Dist(p) - _radius) <= 18;
+            default:
+                return Dist(p) <= 262;
         }
-        var d = Math.Sqrt((p.X - _center.X) * (p.X - _center.X) + (p.Y - _center.Y) * (p.Y - _center.Y));
-        return d <= 262;
     }
 
     public void BeginDrag(Point p) => _dragging = true;
@@ -84,26 +100,118 @@ public sealed class RulerOverlay : Control
         InvalidateVisual();
     }
 
-    /// <summary>笔尖吸附：命中直尺边线就投影到线上，学生用直尺画线不会歪。</summary>
+    /// <summary>圆规半径（滚轮）。</summary>
+    public void SetRadius(double r)
+    {
+        _radius = Math.Clamp(r, 40, 900);
+        InvalidateVisual();
+    }
+
+    private double Dist(Point p) => Math.Sqrt((p.X - _center.X) * (p.X - _center.X) + (p.Y - _center.Y) * (p.Y - _center.Y));
+
+    private (double X, double Y) Legs => Mode == "tri60" ? (300, 519.6) : (520, 520);
+
+    private Point[] Corners()
+    {
+        var (lx, ly) = Legs;
+        var rad = _angle * Math.PI / 180;
+        var cos = Math.Cos(rad);
+        var sin = Math.Sin(rad);
+        Point Map(double x, double y) => new(_center.X + x * cos - y * sin, _center.Y + x * sin + y * cos);
+        return new[] { Map(0, 0), Map(lx, 0), Map(0, ly) };
+    }
+
+    private bool InTriangle(Point p)
+    {
+        var c = Corners();
+        return InPoly(p, c);
+    }
+
+    private static bool InPoly(Point p, Point[] pts)
+    {
+        var inside = false;
+        for (int i = 0, j = pts.Length - 1; i < pts.Length; j = i++)
+        {
+            if (((pts[i].Y > p.Y) != (pts[j].Y > p.Y)) &&
+                (p.X < (pts[j].X - pts[i].X) * (p.Y - pts[i].Y) / (pts[j].Y - pts[i].Y) + pts[i].X))
+                inside = !inside;
+        }
+        return inside;
+    }
+
+    /// <summary>笔尖吸附：命中尺边就投影到边上；圆规吸附到圆周。</summary>
     public Point? Snap(Point p)
     {
-        if (Mode != "line") return null;
-        var rad = _angle * Math.PI / 180;
-        var dir = new Vector(Math.Cos(rad), Math.Sin(rad));
-        var rel = p - _center;
-        var along = rel.X * dir.X + rel.Y * dir.Y;
-        var proj = _center + dir * along;
-        var dist = Math.Sqrt((p.X - proj.X) * (p.X - proj.X) + (p.Y - proj.Y) * (p.Y - proj.Y));
-        return dist <= _cfg.RulerSnap ? proj : null;
+        switch (Mode)
+        {
+            case "off":
+                return null;
+
+            case "line":
+            {
+                var rad = _angle * Math.PI / 180;
+                var dir = new Vector(Math.Cos(rad), Math.Sin(rad));
+                var rel = p - _center;
+                var along = rel.X * dir.X + rel.Y * dir.Y;
+                var proj = _center + dir * along;
+                return Near(p, proj, _cfg.RulerSnap) ? proj : null;
+            }
+
+            case "tri45":
+            case "tri60":
+            {
+                var c = Corners();
+                Point? best = null;
+                var bestDist = double.MaxValue;
+                for (var i = 0; i < 3; i++)
+                {
+                    var a = c[i];
+                    var b = c[(i + 1) % 3];
+                    var proj = Project(p, a, b);
+                    var d = Len(p, proj);
+                    if (d < bestDist) { bestDist = d; best = proj; }
+                }
+                return bestDist <= _cfg.RulerSnap ? best : null;
+            }
+
+            case "compass":
+            {
+                var d = Dist(p);
+                if (d < 1) return null;
+                var target = _radius;
+                var onCircle = new Point(_center.X + (p.X - _center.X) / d * target, _center.Y + (p.Y - _center.Y) / d * target);
+                return Math.Abs(d - target) <= _cfg.RulerSnap ? onCircle : null;
+            }
+
+            default:
+                return null;
+        }
     }
+
+    private static Point Project(Point p, Point a, Point b)
+    {
+        var v = b - a;
+        var len2 = v.X * v.X + v.Y * v.Y;
+        if (len2 < 0.0001) return a;
+        var t = ((p.X - a.X) * v.X + (p.Y - a.Y) * v.Y) / len2;
+        return a + v * t;
+    }
+
+    private static double Len(Point a, Point b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+
+    private static bool Near(Point a, Point b, double tol) => Len(a, b) <= tol;
 
     public override void Render(DrawingContext context)
     {
         context.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size));
-        if (Mode == "off") return;
-
-        if (Mode == "line") DrawLine(context);
-        else DrawProtractor(context);
+        switch (Mode)
+        {
+            case "line": DrawLine(context); break;
+            case "tri45":
+            case "tri60": DrawTriangle(context); break;
+            case "protractor": DrawProtractor(context); break;
+            case "compass": DrawCompass(context); break;
+        }
     }
 
     private void DrawLine(DrawingContext ctx)
@@ -118,7 +226,6 @@ public sealed class RulerOverlay : Control
             var body = new Rect(-LineLength / 2, -half, LineLength, half * 2);
             ctx.DrawRectangle(new SolidColorBrush(Color.Parse("#B3FFFFFF")), new Pen(StpTheme.Brush(Color.Parse("#33202020")), 1), body, 6, 6);
 
-            // 刻度：每 10 DIP 一根短线，每 50 DIP 一根长线
             var tick = new Pen(StpTheme.Brush(Color.Parse("#8A202020")), 1);
             for (var x = -LineLength / 2 + 10; x < LineLength / 2; x += 10)
             {
@@ -127,9 +234,46 @@ public sealed class RulerOverlay : Control
                 ctx.DrawLine(tick, new Point(x, half - 2), new Point(x, half - 2 - h));
             }
 
-            // 中间一条辅助线，就是吸附的那条边
             ctx.DrawLine(new Pen(StpTheme.Brush(StpTheme.Current.Accent, 0xAA), 1.5),
                 new Point(-LineLength / 2, 0), new Point(LineLength / 2, 0));
+        }
+    }
+
+    private void DrawTriangle(DrawingContext ctx)
+    {
+        var (lx, ly) = Legs;
+        var rad = _angle * Math.PI / 180;
+
+        using (ctx.PushTransform(Matrix.CreateTranslation(_center.X, _center.Y) * Matrix.CreateRotation(rad)))
+        {
+            var geo = new StreamGeometry();
+            using (var g = geo.Open())
+            {
+                g.BeginFigure(new Point(0, 0), true);
+                g.LineTo(new Point(lx, 0));
+                g.LineTo(new Point(0, ly));
+                g.EndFigure(true);
+            }
+            ctx.DrawGeometry(new SolidColorBrush(Color.Parse("#8CFFFFFF")), new Pen(StpTheme.Brush(Color.Parse("#33202020")), 1), geo);
+
+            // 刻度：两条直角边每 10 DIP 一格
+            var tick = new Pen(StpTheme.Brush(Color.Parse("#8A202020")), 1);
+            for (var x = 10.0; x < lx; x += 10)
+            {
+                var h = Math.Abs(x % 50) < 0.01 ? 12 : 7;
+                ctx.DrawLine(tick, new Point(x, 4), new Point(x, 4 + h * 0.6));
+            }
+            for (var y = 10.0; y < ly; y += 10)
+            {
+                var w = Math.Abs(y % 50) < 0.01 ? 12 : 7;
+                ctx.DrawLine(tick, new Point(4, y), new Point(4 + w * 0.6, y));
+            }
+
+            // 斜边高亮，就是吸附的那条边
+            ctx.DrawLine(new Pen(StpTheme.Brush(StpTheme.Current.Accent, 0xAA), 1.5), new Point(lx, 0), new Point(0, ly));
+
+            // 直角标
+            ctx.DrawRectangle(null, new Pen(StpTheme.Brush(Color.Parse("#66202020")), 1), new Rect(6, 6, 16, 16));
         }
     }
 
@@ -155,6 +299,28 @@ public sealed class RulerOverlay : Control
             ctx.DrawLine(centerPen, new Point(0, 0), new Point(r, 0));
             ctx.DrawEllipse(StpTheme.Brush(StpTheme.Current.Accent), null, new Point(0, 0), 3, 3);
         }
+    }
+
+    private void DrawCompass(DrawingContext ctx)
+    {
+        var rad = _angle * Math.PI / 180;
+        var bottom = new Point(_center.X + Math.Cos(rad) * _radius, _center.Y + Math.Sin(rad) * _radius);
+        var accent = StpTheme.Current.Accent;
+
+        var dashed = new Pen(StpTheme.Brush(accent, 0x66), 1, new DashStyle(new double[] { 5, 5 }, 0));
+        ctx.DrawEllipse(null, dashed, _center, _radius, _radius);
+
+        var arm = new Pen(StpTheme.Brush(Color.Parse("#D9202020")), 3.4, lineCap: PenLineCap.Round);
+        ctx.DrawLine(arm, _center, bottom);
+        var side = new Point(bottom.X + 60, bottom.Y - 120);
+        ctx.DrawLine(new Pen(StpTheme.Brush(Color.Parse("#B3202020")), 2.6, lineCap: PenLineCap.Round), bottom, side);
+
+        ctx.DrawEllipse(StpTheme.Brush(Color.Parse("#202020")), null, _center, 4, 4);
+        ctx.DrawEllipse(StpTheme.Brush(accent), null, bottom, 3, 3);
+
+        var label = new FormattedText($"{_radius:0} px", CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            new Typeface("Microsoft YaHei UI,Segoe UI"), 12, StpTheme.Brush(accent));
+        ctx.DrawText(label, new Point(bottom.X + 8, bottom.Y + 6));
     }
 }
 
@@ -508,6 +674,8 @@ public sealed class SnipLayer : Window
         }
     }
 }
+
+
 
 
 

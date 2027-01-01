@@ -28,6 +28,7 @@ public sealed class MainWindow : Window
     private DispatcherTimer? _toastTimer;
     private readonly EscHook _escHook = new();
     private ToolPopupWindow? _tools;
+    private DrawKitWindow? _drawKit;
     private MenuPopupWindow? _menu;
     private RollCallWindow? _roll;
     private FreezeLayer? _freeze;
@@ -227,9 +228,7 @@ public sealed class MainWindow : Window
             stack.Children.Add(new Ui.CapButton("\uE7A7", "撤销", () => _layer.Undo(), _cfg.Scale, P));
             stack.Children.Add(new Ui.CapButton("\uE74D", "清屏", () => _layer.Clear(), _cfg.Scale, P));
             stack.Children.Add(new Ui.CapButton("\uE777", "超级恢复", SuperRestore, _cfg.Scale, P));
-            var rulerBtn = new Ui.CapButton(_layer.RulerMode == "protractor" ? "角" : "尺", "尺规（直尺 / 量角器）", ToggleRuler, _cfg.Scale, P, accentWhenActive: true);
-            rulerBtn.Active = _layer.RulerMode != "off";
-            stack.Children.Add(rulerBtn);
+            // 尺规、形状、函数都在「工具」圆牌里，批注栏不再重复放
             stack.Children.Add(new Ui.CapButton("\uE722", "截图", Snip, _cfg.Scale, P));
             stack.Children.Add(new Ui.CapButton("\uE769", "定格", Freeze, _cfg.Scale, P));
             var throughBtn = new Ui.CapButton("\uE8B7", "穿透", ToggleClickThrough, _cfg.Scale, P, accentWhenActive: true);
@@ -504,12 +503,18 @@ public sealed class MainWindow : Window
                 return new Ui.CapButton(def.Glyph, def.Tip, OpenRollCall, _cfg.Scale, P);
 
             case CapsuleCatalog.Tools:
-                // 工具：工具箱图标（跟设计稿一致），点开笔宽 / 橡皮大小
+                // 工具：尺规 / 形状 / 函数，外加截图、定格、穿透几个小工具
                 return IconCap(CapsuleIcons.Toolbox(19 * _cfg.Scale, StpTheme.Brush(P.Text)),
-                    def.Tip, ToggleTools, caption: "工具");
+                    def.Tip, ToggleDrawKit, caption: "工具");
 
             case CapsuleCatalog.Weather:
                 return new Ui.CapButton(def.Glyph, WeatherTip(), ShowWeatherBrief, _cfg.Scale, P);
+
+            case CapsuleCatalog.StiRoster:
+            case CapsuleCatalog.StiSwap:
+            case CapsuleCatalog.StiTemp:
+            case CapsuleCatalog.StiUi:
+                return new Ui.CapButton(def.Glyph, def.Tip, () => OpenSettings(CapsuleCatalog.StiPage), _cfg.Scale, P);
 
             default:
                 return null;
@@ -731,6 +736,64 @@ public sealed class MainWindow : Window
     /// <summary>调试用（--annotate）：直接进批注模式，省得手点主栏。</summary>
     public void ToggleAnnotateDebug() => ToggleAnnotate();
 
+    public void OpenDrawKitDebug() => ToggleDrawKit();
+
+    public void CloseToolsDebug()
+    {
+        _tools?.Close();
+        _tools = null;
+    }
+
+    /// <summary>调试用：直接选一个形状。</summary>
+    public void SetShapeDebug(string name)
+    {
+        if (_layer is null) return;
+        if (!Enum.TryParse<ShapeKind>(name, true, out var kind)) return;
+        _layer.SetShapeKind(kind);
+    }
+
+    /// <summary>调试用：直接往画布摆一套形状。</summary>
+    public void AddShapeDemo()
+    {
+        if (_layer is null) return;
+        var accent = StpTheme.Current.Accent;
+        var w = _layer.Bounds.Width;
+        var h = _layer.Bounds.Height;
+        void Put(ShapeKind kind, double x, double y, double dw, double dh, Color color)
+        {
+            _layer.AddShape(new ShapeObj
+            {
+                Kind = kind,
+                A = new Point(x, y),
+                B = new Point(x + dw, y + dh),
+                Stroke = color,
+                Width = 3
+            });
+        }
+
+        Put(ShapeKind.Rect, w * 0.06, h * 0.10, 150, 100, accent);
+        Put(ShapeKind.RoundRect, w * 0.06 + 190, h * 0.10, 150, 100, Colors.OrangeRed);
+        Put(ShapeKind.Ellipse, w * 0.06, h * 0.10 + 150, 150, 100, Colors.DodgerBlue);
+        Put(ShapeKind.Triangle, w * 0.06 + 190, h * 0.10 + 150, 150, 120, Colors.SeaGreen);
+        Put(ShapeKind.Diamond, w * 0.06, h * 0.10 + 320, 150, 120, Colors.MediumPurple);
+        Put(ShapeKind.Star, w * 0.06 + 190, h * 0.10 + 320, 140, 130, Colors.Gold);
+        Put(ShapeKind.Arrow, w * 0.06, h * 0.10 + 490, 320, 60, Colors.Crimson);
+    }
+
+    /// <summary>调试用：直接往画布插一条函数曲线。</summary>
+    public void AddFunctionDebug(string expr)
+    {
+        if (_layer is null) return;
+        var plot = new FnPlot
+        {
+            Expr = expr,
+            Origin = new Point(_layer.Bounds.Width * 0.45, _layer.Bounds.Height * 0.55),
+            Color = StpTheme.Current.Accent
+        };
+        plot.Compile();
+        _layer.AddFunction(plot);
+    }
+
     /// <summary>超级恢复：把上一次退出批注时的板书放回画布。</summary>
     private void SuperRestore()
     {
@@ -763,6 +826,10 @@ public sealed class MainWindow : Window
         // 批注笔收纳栏、右键菜单都要压在画布上面，不然点不动
         var tools = _tools is { IsVisible: true } ? _tools.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero : IntPtr.Zero;
         if (tools != IntPtr.Zero) NativeMethods.BringToTop(tools);
+
+        // 形状 · 函数 · 尺规 面板同样要压在画布上，否则点不到
+        var kit = _drawKit is { IsVisible: true } ? _drawKit.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero : IntPtr.Zero;
+        if (kit != IntPtr.Zero) NativeMethods.BringToTop(kit);
         var menu = _menu is { IsVisible: true } ? _menu.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero : IntPtr.Zero;
         if (menu != IntPtr.Zero) NativeMethods.BringToTop(menu);
 
@@ -792,10 +859,7 @@ public sealed class MainWindow : Window
         Log.Info("主栏菜单：展开");
         _menu = new MenuPopupWindow(new (string, Action)[]
         {
-            (_expanded ? "收起收纳栏" : "展开收纳栏", ToggleExpand),
-            ("设置", () => OpenSettings()),
-            ("重启", RestartApp),
-            ("退出", App.ExitApp)
+            (_expanded ? "收起收纳栏" : "展开收纳栏", ToggleExpand)
         });
         _menu.Closed += (_, _) => { _menu = null; KeepOnTop(); };
         var scaling = (Screens.Primary?.Scaling ?? 1);
@@ -826,9 +890,39 @@ public sealed class MainWindow : Window
         _tools.ShowBeside(Position, S(92) * scaling, scaling);
     }
 
-    /// <summary>尺规三态循环：关 → 直尺 → 量角器 → 关。</summary>
-    private void ToggleRuler()
+    /// <summary>形状 / 函数 / 尺规 面板。</summary>
+    private void ToggleDrawKit()
     {
+        if (_layer is null) return;
+        if (_drawKit is not null && _drawKit.IsVisible)
+        {
+            _drawKit.Close();
+            _drawKit = null;
+            _layer.SetShapeKind(null);
+            return;
+        }
+        // 尺规、形状、函数都画在批注画布上，没进批注先补一刀
+        if (!_annotating) ToggleAnnotate();
+        // 笔收纳栏和工具面板都贴主栏左侧，不能同时挂着
+        if (_tools is not null)
+        {
+            _tools.Close();
+            _tools = null;
+        }
+        _drawKit = new DrawKitWindow(_layer, _cfg, Snip, Freeze, ToggleClickThrough);
+        _drawKit.Closed += (_, _) =>
+        {
+            _drawKit = null;
+            _layer.SetShapeKind(null);
+        };
+        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        var scaling = screen?.Scaling ?? 1;
+        _drawKit.ShowBeside(Position, S(92) * scaling, scaling);
+        Build();
+    }
+
+    /// <summary>尺规三态循环：关 → 直尺 → 量角器 → 关。</summary>
+    private void ToggleRuler()    {
         var next = _layer.RulerMode switch
         {
             "off" => "line",
@@ -1012,6 +1106,13 @@ public sealed class MainWindow : Window
         Environment.Exit(0);
     }
 }
+
+
+
+
+
+
+
 
 
 

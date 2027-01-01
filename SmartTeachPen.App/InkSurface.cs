@@ -45,6 +45,11 @@ public sealed class InkSurface : Control
     /// <summary>当前尺规（拖尺子、滚轮转向都从画布的指针里转发）。</summary>
     public RulerOverlay? Ruler { get; set; }
 
+    /// <summary>形状/函数层：笔迹照常画，图形拖动由这里转发。</summary>
+    public ShapeLayer? Shapes { get; set; }
+
+    private bool _shaping;
+
     private bool _draggingRuler;
 
     public InkSurface(AppSettings cfg)
@@ -231,6 +236,13 @@ public sealed class InkSurface : Control
             e.Pointer.Capture(this);
             return;
         }
+        if (Shapes is not null && Shapes.TryPress(e.GetPosition(this)))
+        {
+            _shaping = true;
+            e.Pointer.Capture(this);
+            return;
+        }
+
         PushHistory();
         _drawing = true;
         e.Pointer.Capture(this);
@@ -266,6 +278,11 @@ public sealed class InkSurface : Control
             Ruler?.DragTo(raw);
             return;
         }
+        if (_shaping)
+        {
+            Shapes?.TryMove(raw);
+            return;
+        }
         if (!_drawing)
         {
             if (_eraser) InvalidateVisual();
@@ -298,6 +315,13 @@ public sealed class InkSurface : Control
             e.Pointer.Capture(null);
             return;
         }
+        if (_shaping)
+        {
+            _shaping = false;
+            Shapes?.TryRelease(e.GetPosition(this));
+            e.Pointer.Capture(null);
+            return;
+        }
         EndStroke();
         _tempErase = false;
         if (e.Pointer.Type == PointerType.Pen)
@@ -317,9 +341,20 @@ public sealed class InkSurface : Control
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
+        if (Ruler is { Mode: "compass" } compass)
+        {
+            compass.SetRadius(compass.Radius + e.Delta.Y * 24);
+            e.Handled = true;
+            return;
+        }
         if (Ruler is { Mode: not "off" } r)
         {
             r.Rotate(e.Delta.Y * 3);
+            e.Handled = true;
+            return;
+        }
+        if (Shapes is not null && Shapes.TryWheel(e.Delta.Y, e.GetPosition(this)))
+        {
             e.Handled = true;
             return;
         }
@@ -392,5 +427,6 @@ public sealed class InkSurface : Control
     private static double StrokeWidth(Stroke s, int i) =>
         i < s.Widths.Count ? s.Widths[i] : s.Width;
 }
+
 
 

@@ -17,6 +17,17 @@ public static class CapsuleCatalog
     public const string Tools = "tools";
     public const string Weather = "weather";
 
+    // STI 相关入口：只出现在主界面编辑模式的组件库里，默认不上主栏，用户自己加
+    public const string StiRoster = "sti.roster";
+    public const string StiSwap = "sti.swap";
+    public const string StiTemp = "sti.temp";
+    public const string StiUi = "sti.ui";
+
+    public const string StiPage = "island";
+
+    /// <summary>默认不上主栏的组件：得进编辑模式自己加。</summary>
+    public static readonly string[] DefaultHidden = { StiRoster, StiSwap, StiTemp, StiUi };
+
     /// <summary>组件库里的全部组件，顺序即默认顺序（跟设计稿一致：选择 / 批注 / 橡皮 / 点名 / 工具 / 天气简报）。</summary>
     public static readonly CapsuleDef[] All =
     {
@@ -24,13 +35,17 @@ public static class CapsuleCatalog
         new(Annotate, "批注", "\uE70F", "批注"),
         new(Eraser, "橡皮", "\uE75C", "橡皮（面积擦）"),
         new(RollCall, "点名", "\uE77B", "随机点名"),
-        new(Tools, "工具", "", "笔宽 / 橡皮大小"),
-        new(Weather, "天气简报", "\uE753", "天气简报")
+        new(Tools, "工具", "", "尺规 / 形状 / 函数"),
+        new(Weather, "天气简报", "\uE753", "天气简报"),
+        new(StiRoster, "编辑档案（STI）", "\uE8FD", "打开 STI 的课表档案"),
+        new(StiSwap, "换课（STI）", "\uE8AB", "打开 STI 换课"),
+        new(StiTemp, "临时课表（STI）", "\uE787", "打开 STI 临时课表"),
+        new(StiUi, "编辑 STI 界面", "\uEA86", "打开 STI 界面设置")
     };
 
     public static CapsuleDef? Get(string id) => All.FirstOrDefault(d => d.Id == id);
 
-    public static List<string> DefaultOrder() => All.Select(d => d.Id).ToList();
+    public static List<string> DefaultOrder() => All.Where(d => !DefaultHidden.Contains(d.Id)).Select(d => d.Id).ToList();
 
     /// <summary>当前生效的顺序：配置里的已知 id 在前，缺的按默认顺序补到末尾。</summary>
     public static List<string> Order(AppSettings cfg)
@@ -43,11 +58,17 @@ public static class CapsuleCatalog
             list.Add(id);
         }
         foreach (var def in All)
-            if (!list.Contains(def.Id)) list.Add(def.Id);
+            if (!list.Contains(def.Id) && !DefaultHidden.Contains(def.Id)) list.Add(def.Id);
         return list;
     }
 
-    public static bool Shown(AppSettings cfg, string id) => !(cfg.CapsuleHidden ?? new List<string>()).Contains(id);
+    public static bool Shown(AppSettings cfg, string id)
+    {
+        if ((cfg.CapsuleHidden ?? new List<string>()).Contains(id)) return false;
+        // 默认不上主栏的组件，只有被用户明确加进顺序才显示
+        if (DefaultHidden.Contains(id)) return (cfg.CapsuleOrder ?? new List<string>()).Contains(id);
+        return true;
+    }
 
     public static void Save(AppSettings cfg, IEnumerable<string> order, IEnumerable<string> hidden)
     {

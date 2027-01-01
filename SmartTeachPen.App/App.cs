@@ -143,6 +143,32 @@ public sealed class App : Application
                 Dispatcher.UIThread.Post(() => new IslandEditor(Settings).Show(), DispatcherPriority.Background);
             }
 
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--kit", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--kit 进批注并直接拉开「形状 · 函数 · 尺规」面板
+                var args = Environment.GetCommandLineArgs();
+                var tries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if (Capsule is null && ++tries < 40) return true;
+                    if (Capsule is not null)
+                    {
+                        Capsule.ToggleAnnotateDebug();
+                        DispatcherTimer.RunOnce(() =>
+                        {
+                            Capsule?.OpenDrawKitDebug();
+                            Capsule?.CloseToolsDebug();
+                            var fnIdx = Array.FindIndex(args, x => x.Equals("--fn", StringComparison.OrdinalIgnoreCase));
+                            if (fnIdx >= 0 && fnIdx + 1 < args.Length)
+                                Capsule?.AddFunctionDebug(args[fnIdx + 1]);
+                            if (args.Any(x => x.Equals("--demo", StringComparison.OrdinalIgnoreCase)))
+                                Capsule?.AddShapeDemo();
+                        }, TimeSpan.FromMilliseconds(400));
+                    }
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
             var sayArgs = Environment.GetCommandLineArgs();
             for (var i = 0; i < sayArgs.Length - 1; i++)
             {
@@ -264,8 +290,10 @@ public sealed class App : Application
         StpTheme.Apply(Settings);
         if (_fluent != null)
             _fluent.CustomAccentColor = StpTheme.Current.Accent;
+        NativeMenuTheme.Apply(Settings.Dark);
     }
 }
+
 
 
 
