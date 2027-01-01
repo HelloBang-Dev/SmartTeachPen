@@ -69,6 +69,9 @@ public sealed class AppSettings
     // ---- 首次启动 ----
     public bool OobeDone { get; set; }
 
+    /// <summary>已经点过「我已知晓」的预览版本号；和当前版本不一致时，启动先弹预览版提示。</summary>
+    public string BetaNoticeAccepted { get; set; } = "";
+
     [JsonIgnore] public static string FilePath => AppPaths.ConfigFile;
 
     private static readonly JsonSerializerOptions Opt = new()

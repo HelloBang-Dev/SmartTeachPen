@@ -13,6 +13,12 @@ public sealed class App : Application
     public static TrayHost? Tray { get; private set; }
     public static PluginService Plugins { get; private set; } = null!;
 
+    /// <summary>对外显示的版本号（预览版带 BETA 后缀，更新页/关于页/开启动画/提示弹窗统一用它）。</summary>
+    public const string VersionTag = "1.1.01BETA";
+
+    /// <summary>版本代号。</summary>
+    public const string VersionName = "普奇罗米·琳达 Puchi Romi Linda";
+
     private static Mutex? _mutex;
     private static EventWaitHandle? _activate;
     private static Thread? _activateThread;
@@ -79,19 +85,37 @@ public sealed class App : Application
 
             _activateThread.Start();
 
+            // 预览版提示：这张弹窗没点过（或换了个版本号）就先弹，确认/关闭后记下来再重启进程。
+            // 版式照 ClassIsland 的「欢迎使用 xx Preview」，无最小化/最大化，只有右上一个入口和「我已知晓」。
+            if (!string.Equals(Settings.BetaNoticeAccepted, VersionTag, StringComparison.Ordinal))
+            {
+                var beta = new BetaNoticeWindow();
+                beta.Closed += (_, _) =>
+                {
+                    Settings.BetaNoticeAccepted = VersionTag;
+                    try { Settings.Save(); } catch { }
+                    Log.Info($"预览版提示已确认（{VersionTag}），重启后正常启动");
+                    RestartApp();
+                };
+                desktop.MainWindow = beta;
+                beta.Show();
+                Log.Info($"预览版提示：{VersionTag}，等待用户确认");
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+
             Plugins = new PluginService();
-            Plugins.LoadAll();
 
             // 天气：先读缓存垫上，再按配置的间隔刷新；STI 看板读的就是这份缓存
             WeatherService.LoadCache();
 
             Capsule = new MainWindow(Settings);
-            desktop.MainWindow = Capsule;
 
-            // 开启动画：半透明遮罩先盖住，主栏起来后把它关掉
+            // 开启动画：这段期间屏幕上只许有 splash，主栏要等动画走完才 Show
             try
             {
-                _splash = new SplashWindow(typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.1.0");
+                _splash = new SplashWindow($"{VersionTag} {VersionName}");
+                desktop.MainWindow = _splash;
                 _splash.Show();
                 if (Environment.GetCommandLineArgs().Any(a => a.Equals("--splash", StringComparison.OrdinalIgnoreCase)))
                 {
@@ -101,9 +125,23 @@ public sealed class App : Application
                 else
                 DispatcherTimer.RunOnce(() =>
                 {
+                    // 先给主栏 Show 并接管 MainWindow，再关 splash，免得关窗触发「最后一个窗口」退出
+                    Capsule.Show();
+                    desktop.MainWindow = Capsule;
+                    Capsule.Activate();
                     _splash?.Close();
                     _splash = null;
-                    Capsule?.Activate();
+                    // 插件（含 STI 顶栏、各插件浮层）等开启动画走完再拉起，动画期间屏幕上只有一张卡片
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        try
+                        {
+                            Plugins.LoadAll();
+                            // 插件加载完再重排一次主栏：用户手工加过插件入口的，按钮这时才补上
+                            Capsule?.RefreshLayout();
+                        }
+                        catch (Exception ex) { Log.Error("插件加载失败", ex); }
+                    }, DispatcherPriority.Background);
                 }, TimeSpan.FromMilliseconds(3500));
             }
             catch (Exception ex) { Log.Error("开启动画失败", ex); }
@@ -214,7 +252,7 @@ public sealed class App : Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    public static string Version => "1.1.0";
+    public static string Version => VersionTag;
 
     /// <summary>开机静默检查更新：结果写回配置，有新版本只在主栏弹一行提示。</summary>
     private static async Task SilentUpdateCheck()
@@ -251,6 +289,7 @@ public sealed class App : Application
 
     /// <summary>
     /// 重启自身：先放掉单实例互斥量，再把当前进程以同样的参数（去掉 --oobe-step）拉起来，最后关掉自己。
+    /// 欢迎向导走完、预览版提示确认都走这里。
     /// </summary>
     private static void RestartApp()
     {

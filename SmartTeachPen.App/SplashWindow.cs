@@ -98,7 +98,7 @@ public sealed class SplashWindow : Window
 
         var versionLine = new TextBlock
         {
-            Text = $"SmartTeachPen {version}  Puchi Romi Linda",
+            Text = $"SmartTeachPen {version}",
             FontSize = 8,
             Foreground = new SolidColorBrush(Color.Parse("#FFB9B9BE")),
             VerticalAlignment = VerticalAlignment.Bottom
