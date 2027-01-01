@@ -14,6 +14,13 @@ public sealed class Stroke
     public required List<double> Widths { get; init; }
     public required IBrush Brush { get; init; }
     public required double Width { get; init; }
+
+    /// <summary>渲染缓存：整笔合并成几条路径（同宽段合并），不用每帧逐线段重画。</summary>
+    public List<(Geometry Geo, double W)>? Paths { get; set; }
+
+    /// <summary>命中预筛用的包围盒（第一次用的时候算一次）。</summary>
+    public Rect Box { get; set; }
+    public bool Boxed { get; set; }
 }
 
 /// <summary>
@@ -33,6 +40,24 @@ public sealed class InkSurface : Control
     private bool _drawing;
     private bool _eraser;
     private Point? _pointer;
+
+    // 面积手掌擦：同时按在屏上的触点（触摸），够大就当手掌，拿它盖住的那块面积去擦
+    private readonly Dictionary<IPointer, Point> _touches = new();
+    private bool _palmErasing;
+    private bool _palmPending;
+    private bool _palmHistoryPushed;
+    private List<Point> _palmHull = new();
+    private readonly List<Point> _simTouches = new();   // 只给自检用：没法伪造 IPointer，就单独存
+
+    /// <summary>每 DIP 多少毫米（屏幕物理尺寸按 EDID 标定，乘上当前缩放）。</summary>
+    private double MmPerDip => App.PalmMmPerPx * ((VisualRoot as TopLevel)?.RenderScaling ?? 1.0);
+
+    private List<Point> AllContacts()
+    {
+        var list = new List<Point>(_touches.Values);
+        list.AddRange(_simTouches);
+        return list;
+    }
 
     public bool IsErasing => _eraser || _tempErase;
 
@@ -227,6 +252,14 @@ public sealed class InkSurface : Control
 
         if (!right && !Ui.IsPress(e, this)) return;
 
+        // 面积手掌擦：手掌压在屏上是一片触点，不是单点。
+        // 认出是手掌就用这块凸包当橡皮，而且不落笔。
+        if (e.Pointer.Type == PointerType.Touch)
+        {
+            _touches[e.Pointer] = e.GetPosition(this);
+            if (TryPalmErase(e.Pointer)) return;
+        }
+
         _tempErase = right;   // 右键按住就是橡皮，跟 Inkeys 一样顺手擦
         Focus();
         if (Ruler is not null && Ruler.HitBody(e.GetPosition(this)))
@@ -273,6 +306,16 @@ public sealed class InkSurface : Control
     {
         var raw = e.GetPosition(this);
         _pointer = raw;
+
+        if (_touches.ContainsKey(e.Pointer))
+        {
+            _touches[e.Pointer] = raw;
+            if (_palmErasing)
+            {
+                PalmEraseStep();
+                return;
+            }
+        }
         if (_draggingRuler)
         {
             Ruler?.DragTo(raw);
@@ -303,11 +346,20 @@ public sealed class InkSurface : Control
         if (Math.Abs(p.X - last.X) + Math.Abs(p.Y - last.Y) < 1.1) return;
         _current.Points.Add(p);
         _current.Widths.Add(WidthFor(e.GetCurrentPoint(this)));
+        _current.Paths = null;   // 这一笔还在长，路径缓存作废
         InvalidateVisual();
     }
 
     private void OnReleased(object? sender, PointerReleasedEventArgs e)
     {
+        if (_touches.Remove(e.Pointer) && _touches.Count < PalmDetector.MinContacts)
+        {
+            _palmErasing = false;
+            _palmPending = false;
+            _palmHistoryPushed = false;
+            _palmHull.Clear();
+        }
+
         if (_draggingRuler)
         {
             _draggingRuler = false;
@@ -365,11 +417,235 @@ public sealed class InkSurface : Control
         e.Handled = true;
     }
 
+    /// <summary>圆形面积擦：擦掉落在圆里的那一段笔画，不是整笔消失。</summary>
     private void EraseAt(Point p)
     {
         var r = _cfg.EraserRadius;
-        var removed = _strokes.RemoveAll(s => Hit(s, p, r));
-        if (removed > 0) InvalidateVisual();
+
+        // 包围盒快筛：离橡皮圆还远的笔画直接跳过，不再逐点算距离（以前一拖就卡在这）
+        var changed = false;
+        var next = new List<Stroke>(_strokes.Count + 4);
+        foreach (var s in _strokes)
+        {
+            if (!Near(s, p, r))
+            {
+                next.Add(s);
+                continue;
+            }
+            bool In(Stroke st, Point q) => PalmDetector.Distance(q, p) <= r + st.Width / 2;
+            if (!s.Points.Any(q => In(s, q)))
+            {
+                next.Add(s);
+                continue;
+            }
+            changed = true;
+            next.AddRange(SplitStroke(s, q => In(s, q)));
+        }
+
+        if (!changed) return;
+        _strokes.Clear();
+        _strokes.AddRange(next);
+        InvalidateVisual();
+    }
+
+    // ---------------- 面积手掌擦 ----------------
+
+    /// <summary>
+    /// 手掌判定的入口：触点够多、围出来的凸包够大就认成手掌，
+    /// 拿这块面积当橡皮擦一遍，并且不落笔。返回 true 表示这次按下已经被手掌擦吃掉。
+    /// </summary>
+    /// <summary>
+    /// 手掌判定的入口：触点够多、围出来的凸包够大就认成手掌。
+    /// 但「支撑掌」（写字时手掌搭在屏上）和「擦除掌」（想擦一块）长得一样，
+    /// 所以先等一小会儿：这期间笔落下了就是支撑掌，什么都不做；否则才开擦。
+    /// 返回 true 表示这次按下先被手掌接管，不落笔。
+    /// </summary>
+    private bool TryPalmErase(IPointer pointer)
+    {
+        var profile = App.Palm;
+        if (profile is null || !profile.Enabled) return false;
+
+        var contacts = AllContacts();
+        if (contacts.Count < PalmDetector.MinContacts) return false;
+        if (!PalmDetector.TryDetect(contacts, MmPerDip, profile, out _, out _)) return false;
+
+        pointer.Capture(this);
+
+        if (_palmErasing) return true;
+        if (_palmPending) return true;
+
+        _palmPending = true;
+        Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+        {
+            if (!_palmPending) return;
+            _palmPending = false;
+            // 这段等待里笔落下过 → 手掌只是搭着写字，别擦
+            if (_penDown || (DateTime.UtcNow - _penUpAt).TotalMilliseconds < 120) return;
+            if (_touches.Count < 3) return;        // 手已经抬起或只剩单指，当普通触控
+            StartPalmErase();
+        }, TimeSpan.FromMilliseconds(220));
+
+        return true;
+    }
+
+    /// <summary>确认是大面积落掌：撤掉可能已经起笔的那一小段，然后开始按掌面积擦。</summary>
+    private void StartPalmErase()
+    {
+        if (_drawing && _current is not null)
+        {
+            _strokes.Remove(_current);
+            _current = null;
+            _drawing = false;
+        }
+
+        if (!_palmHistoryPushed)
+        {
+            PushHistory();
+            _palmHistoryPushed = true;
+        }
+
+        _palmErasing = true;
+        PalmEraseStep();
+        Log.Info("手掌擦：落掌面积够大，开始擦");
+    }
+
+    /// <summary>手掌擦一步：按当前所有触点的凸包当区域，擦掉落在里面的笔画段。</summary>
+    private void PalmEraseStep()
+    {
+        var hull = PalmDetector.ConvexHull(AllContacts());
+        if (hull.Count >= 3) _palmHull = hull;
+        var region = _palmHull;
+        if (region.Count < 3) return;
+
+        var box = RegionBox(region);
+        var changed = false;
+        var next = new List<Stroke>(_strokes.Count + 4);
+        foreach (var s in _strokes)
+        {
+            EnsureBox(s);
+            if (!s.Box.Intersects(box))
+            {
+                next.Add(s);
+                continue;
+            }
+            if (!s.Points.Any(q => PalmDetector.InPolygon(region, q) || NearRegionEdge(region, q, s.Width / 2)))
+            {
+                next.Add(s);
+                continue;
+            }
+            changed = true;
+            next.AddRange(SplitStroke(s,
+                q => PalmDetector.InPolygon(region, q) || NearRegionEdge(region, q, s.Width / 2)));
+        }
+
+        if (changed)
+        {
+            _strokes.Clear();
+            _strokes.AddRange(next);
+        }
+        InvalidateVisual();      // 手掌圈要跟手走，擦没擦到都得重绘
+    }
+
+    private static Rect RegionBox(IReadOnlyList<Point> poly)
+    {
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        foreach (var p in poly)
+        {
+            if (p.X < minX) minX = p.X;
+            if (p.Y < minY) minY = p.Y;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Y > maxY) maxY = p.Y;
+        }
+        return new Rect(minX, minY, Math.Max(1, maxX - minX), Math.Max(1, maxY - minY));
+    }
+
+    /// <summary>是否贴着区域边界（掌边缘也算擦到，不然擦完留一圈毛边）。</summary>
+    private static bool NearRegionEdge(IReadOnlyList<Point> poly, Point q, double tol)
+    {
+        for (var i = 0; i < poly.Count; i++)
+        {
+            var a = poly[i];
+            var b = poly[(i + 1) % poly.Count];
+            if (PalmDetector.Distance(q, ClosestOnSegment(q, a, b)) <= tol) return true;
+        }
+        return false;
+    }
+
+    private static Point ClosestOnSegment(Point p, Point a, Point b)
+    {
+        var dx = b.X - a.X;
+        var dy = b.Y - a.Y;
+        var len2 = dx * dx + dy * dy;
+        if (len2 <= 0.0001) return a;
+        var t = Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / len2, 0, 1);
+        return new Point(a.X + t * dx, a.Y + t * dy);
+    }
+
+    /// <summary>按「是否被擦掉」把一条笔切成若干段保留下来（中间被擦的部分直接丢）。</summary>
+    private static List<Stroke> SplitStroke(Stroke s, Func<Point, bool> erased)
+    {
+        var result = new List<Stroke>();
+        List<Point>? pts = null;
+        List<double>? ws = null;
+
+        for (var i = 0; i < s.Points.Count; i++)
+        {
+            if (erased(s.Points[i]))
+            {
+                if (pts is not null)
+                {
+                    result.Add(Clone(s, pts, ws!));
+                    pts = null;
+                    ws = null;
+                }
+                continue;
+            }
+
+            pts ??= new List<Point>();
+            ws ??= new List<double>();
+            pts.Add(s.Points[i]);
+            ws.Add(s.Widths.Count > i ? s.Widths[i] : s.Width);
+        }
+
+        if (pts is not null) result.Add(Clone(s, pts, ws!));
+        return result;
+    }
+
+    private static Stroke Clone(Stroke s, List<Point> pts, List<double> ws) => new()
+    {
+        Points = pts,
+        Widths = ws,
+        Brush = s.Brush,
+        Width = s.Width
+    };
+
+    /// <summary>包围盒快筛：离橡皮圆还远的笔画直接跳过，不再逐点算距离。</summary>
+    private static bool Near(Stroke s, Point p, double r)
+    {
+        EnsureBox(s);
+        var b = s.Box;
+        return p.X >= b.X - r && p.X <= b.Right + r && p.Y >= b.Y - r && p.Y <= b.Bottom + r;
+    }
+
+    /// <summary>笔画包围盒，第一次用到时算一次，之后一直复用。</summary>
+    private static void EnsureBox(Stroke s)
+    {
+        if (s.Boxed) return;
+        double minX = double.MaxValue, minY = double.MaxValue;
+        double maxX = double.MinValue, maxY = double.MinValue, maxW = 1;
+        foreach (var q in s.Points)
+        {
+            if (q.X < minX) minX = q.X;
+            if (q.Y < minY) minY = q.Y;
+            if (q.X > maxX) maxX = q.X;
+            if (q.Y > maxY) maxY = q.Y;
+        }
+        foreach (var w in s.Widths) if (w > maxW) maxW = w;
+        if (maxW < s.Width) maxW = s.Width;
+        var pad = maxW / 2 + 1;
+        s.Box = new Rect(minX - pad, minY - pad,
+            Math.Max(1, maxX - minX + pad * 2), Math.Max(1, maxY - minY + pad * 2));
+        s.Boxed = true;
     }
 
     private static bool Hit(Stroke s, Point p, double radius)
@@ -397,31 +673,173 @@ public sealed class InkSurface : Control
         return Distance(p, new Point(a.X + t * dx, a.Y + t * dy));
     }
 
+    /// <summary>
+    /// 手掌擦自检（--palm-test）：铺几条横线，再用一圈触点模拟手掌压下去擦一下，
+    /// 日志里能看出判没判成手掌、擦后剩几段。本机没有触控屏时靠它验收算法。
+    /// </summary>
+    public void PalmSelfTest(bool erase = true)
+    {
+        _strokes.Clear();
+        _simTouches.Clear();
+        _palmErasing = false;
+
+        var width = Bounds.Width > 100 ? Bounds.Width : 1536;
+        for (var i = 0; i < 6; i++)
+        {
+            var y = 150.0 + i * 100;
+            var pts = new List<Point>();
+            var ws = new List<double>();
+            for (var x = 120.0; x <= width - 120; x += 4)
+            {
+                pts.Add(new Point(x, y));
+                ws.Add(6);
+            }
+            _strokes.Add(new Stroke
+            {
+                Points = pts,
+                Widths = ws,
+                Brush = StpTheme.Brush(StpTheme.Current.Text),
+                Width = 6
+            });
+        }
+        InvalidateVisual();
+        Log.Info($"手掌自检：铺了 {_strokes.Count} 条线，{MmPerDip:0.0000} mm/DIP，判定阈值 {PalmDetector.ThresholdMm(App.Palm):0} mm");
+
+        Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+        {
+            if (!erase)
+            {
+                var pts = _strokes.Sum(s => s.Points.Count);
+                Log.Info($"手掌自检（只铺线）：{_strokes.Count} 段 / {pts} 点，画布 {Bounds.Width:0}×{Bounds.Height:0}");
+                return;
+            }
+            SimulatePalm(new Point(width / 2, 400), 55);
+        }, TimeSpan.FromMilliseconds(900));
+    }
+
+    private void SimulatePalm(Point center, double radiusMm)
+    {
+        var rDip = radiusMm / Math.Max(0.0001, MmPerDip);
+        _simTouches.Clear();
+        for (var i = 0; i < 7; i++)
+        {
+            var a = i / 7.0 * Math.PI * 2;
+            _simTouches.Add(new Point(center.X + Math.Cos(a) * rDip * 0.75, center.Y + Math.Sin(a) * rDip * 0.75));
+        }
+        _simTouches.Add(center);
+
+        var contacts = AllContacts();
+        var ok = PalmDetector.TryDetect(contacts, MmPerDip, App.Palm, out var c, out var r);
+        Log.Info($"手掌自检：触点 {contacts.Count} 个，判定手掌={ok}，中心 ({c.X:0},{c.Y:0})，覆盖半径 {r:0}px");
+        if (!ok) return;
+
+        var before = _strokes.Count;
+        _palmHull = PalmDetector.ConvexHull(contacts);
+        _palmErasing = true;
+        PalmEraseStep();        Log.Info($"手掌自检：擦前 {before} 条 → 擦后 {_strokes.Count} 段" +
+                 $"（被切断的笔画会变成两段，所以数量变多是正常的）");
+        foreach (var s in _strokes.Take(12))
+        {
+            if (s.Points.Count == 0) continue;
+            Log.Info($"  残留段 {s.Points.Count} 点，x {s.Points[0].X:0}→{s.Points[^1].X:0}，y {s.Points[0].Y:0}，宽 {s.Width:0}");
+        }
+        _palmErasing = false;
+        InvalidateVisual();
+    }
+
     public override void Render(DrawingContext context)
     {
         // 透明底：Control 自己画一层，确保整块区域可命中
         context.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size));
 
-        foreach (var s in _strokes)
-        {
-            if (s.Points.Count == 1)
-            {
-                var w = s.Widths.Count > 0 ? s.Widths[0] : s.Width;
-                context.DrawEllipse(s.Brush, null, s.Points[0], w / 2, w / 2);
-                continue;
-            }
-
-            for (var i = 1; i < s.Points.Count; i++)
-            {
-                var w = (StrokeWidth(s, i - 1) + StrokeWidth(s, i)) / 2;
-                var pen = new Pen(s.Brush, w, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
-                context.DrawLine(pen, s.Points[i - 1], s.Points[i]);
-            }
-        }
+        // 每笔一条合并路径，不再逐线段 DrawLine：几百笔板书重绘也不掉帧
+        foreach (var s in _strokes) DrawStroke(context, s);
 
         if (_eraser && _pointer is { } c)
             context.DrawEllipse(null, new Pen(StpTheme.Brush(StpTheme.Current.TextMuted), 1.5),
                 c, _cfg.EraserRadius, _cfg.EraserRadius);
+
+        // 手掌擦时把当前手掌盖住的区域描出来，手一动就跟手，能看清擦到哪了
+        if (_palmErasing && _palmHull.Count >= 3)
+        {
+            var geo = new StreamGeometry();
+            using (var g = geo.Open())
+            {
+                g.BeginFigure(_palmHull[0], true);
+                for (var i = 1; i < _palmHull.Count; i++) g.LineTo(_palmHull[i]);
+                g.EndFigure(true);
+            }
+            context.DrawGeometry(StpTheme.Brush(Color.FromArgb(38, 255, 255, 255)),
+                new Pen(StpTheme.Brush(Color.FromArgb(150, 255, 255, 255)), 1.5,
+                    new DashStyle(new double[] { 5, 4 }, 0)), geo);
+        }
+    }
+
+    /// <summary>画一笔：单点画圆点，多点走缓存的合并路径（粗细相近的段并成一条）。</summary>
+    private static void DrawStroke(DrawingContext ctx, Stroke s)
+    {
+        if (s.Points.Count == 0) return;
+
+        if (s.Points.Count == 1)
+        {
+            var w0 = s.Widths.Count > 0 ? s.Widths[0] : s.Width;
+            ctx.DrawEllipse(s.Brush, null, s.Points[0], w0 / 2, w0 / 2);
+            return;
+        }
+
+        var paths = s.Paths ??= BuildPaths(s);
+        if (paths.Count == 0)
+        {
+            // 路径建失败就退回逐线段画，不能整笔消失
+            for (var i = 1; i < s.Points.Count; i++)
+            {
+                var w = (StrokeWidth(s, i - 1) + StrokeWidth(s, i)) / 2;
+                ctx.DrawLine(new Pen(s.Brush, w, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round),
+                    s.Points[i - 1], s.Points[i]);
+            }
+            return;
+        }
+
+        foreach (var (geo, w) in paths)
+            ctx.DrawGeometry(null, new Pen(s.Brush, w, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), geo);
+    }
+
+    /// <summary>
+    /// 把一笔按「粗细相近」合并成少量 StreamGeometry：无压感的笔整笔一条路径，
+    /// 压感笔按粗细变化切成几段。缓存挂在 Stroke 上，一帧只建一次。
+    /// </summary>
+    private static List<(Geometry Geo, double W)> BuildPaths(Stroke s)
+    {
+        var list = new List<(Geometry Geo, double W)>();
+        StreamGeometry? geo = null;
+        StreamGeometryContext? ctx = null;
+        var curW = 0.0;
+        try
+        {
+            for (var i = 1; i < s.Points.Count; i++)
+            {
+                var w = (StrokeWidth(s, i - 1) + StrokeWidth(s, i)) / 2;
+                if (geo is null || Math.Abs(w - curW) > 0.45)
+                {
+                    ctx?.Dispose();
+                    geo = new StreamGeometry();
+                    ctx = geo.Open();
+                    ctx.BeginFigure(s.Points[i - 1], false);
+                    curW = w;
+                    list.Add((geo, curW));
+                }
+                ctx!.LineTo(s.Points[i]);
+            }
+        }
+        catch
+        {
+            list.Clear();
+        }
+        finally
+        {
+            ctx?.Dispose();
+        }
+        return list;
     }
 
     private static double StrokeWidth(Stroke s, int i) =>

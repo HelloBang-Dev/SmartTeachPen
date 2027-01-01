@@ -90,6 +90,19 @@ public sealed class TrayHost
         new(GlyphTemp, "临时课表（STI）", () => window.OpenSettings(StiPage)),
         new(GlyphLayout, "编辑 STP 界面", OpenStpUi, GapBefore: true),
         new(GlyphPlugin, "编辑 STI 界面", () => window.OpenSettings(StiPage)),
+        new(GlyphPlugin, "导入插件包…", () => App.PickFileAsync("stpspi", "选择 STP 插件包（.stpspi）", path =>
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try
+            {
+                var id = App.Plugins.InstallPackage(path);
+                App.Capsule?.ShowToast("已导入并启用：" + id);
+            }
+            catch (Exception ex)
+            {
+                App.Capsule?.ShowToast("导入失败：" + ex.Message);
+            }
+        }), GapBefore: true),
         new(GlyphSetting, "应用设置", () => window.OpenSettings(), GapBefore: true),
         new(GlyphRestart, "重启", window.RestartApp, GapBefore: true),
         new(GlyphClose, "关闭", App.ExitApp)

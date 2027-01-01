@@ -21,7 +21,7 @@ public sealed class SplashWindow : Window
 
     public SplashWindow(string version)
     {
-        WindowDecorations = WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         ShowInTaskbar = false;
         Topmost = true;
         CanResize = false;
@@ -129,3 +129,4 @@ public sealed class SplashWindow : Window
         Closed += (_, _) => _timer.Stop();
     }
 }
+

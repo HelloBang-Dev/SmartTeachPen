@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Avalonia;
 
 namespace SmartTeachPen.App;
 
@@ -7,6 +8,7 @@ internal static class NativeMethods
 {
     public static readonly IntPtr HwndTopmost = new(-1);
     public static readonly IntPtr HwndNotTopmost = new(-2);
+    public static readonly IntPtr HwndBottom = new(1);
 
     public const uint SwpNoSize = 0x0001;
     public const uint SwpNoMove = 0x0002;
@@ -52,6 +54,91 @@ internal static class NativeMethods
         return n > 0 ? sb.ToString(0, n) : "";
     }
 
+    public delegate bool EnumWindowProc(IntPtr hwnd, IntPtr lparam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowProc cb, IntPtr lparam);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int index);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT p);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetMessagePos();
+
+    /// <summary>光标所在的物理像素坐标；拿不到时返回 null。</summary>
+    public static PixelPoint? Cursor()
+        => GetCursorPos(out var p) ? new PixelPoint(p.X, p.Y) : (PixelPoint?)null;
+
+    /// <summary>
+    /// 当前正在处理的那条鼠标/触摸消息产生时的**屏幕物理像素**坐标。
+    /// 触摸没有光标，GetCursorPos 会一直是上次鼠标的位置；GetMessagePos 对鼠标、笔、手指都有效，
+    /// 而且它跟窗口挪到哪儿完全无关，拖动窗口时不会形成反馈回路。
+    /// </summary>
+    public static PixelPoint? MessagePoint()
+    {
+        var v = GetMessagePos();
+        if (v == 0xFFFFFFFF) return null;
+        var x = (short)(v & 0xFFFF);
+        var y = (short)((v >> 16) & 0xFFFF);
+        return new PixelPoint(x, y);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    /// <summary>
+    /// 是否正在放映：只要屏幕上有一扇铺满屏的放映窗口（PowerPoint / WPS 的 screenClass 或演讲者视图 PPFrame）就算，
+    /// 不要求它是前台窗口——放映窗口常常被置顶主栏压在后面，只认前台会漏判。
+    /// </summary>
+    public static bool Presenting()
+    {
+        var fg = ForegroundClass();
+        if (fg == "screenClass" || fg == "PPFrame") return true;
+
+        var sw = Math.Max(1, GetSystemMetrics(0));
+        var sh = Math.Max(1, GetSystemMetrics(1));
+        var found = false;
+        EnumWindows((h, _) =>
+        {
+            if (!IsWindowVisible(h)) return true;
+            var sb = new System.Text.StringBuilder(256);
+            var n = GetClassName(h, sb, 256);
+            if (n <= 0) return true;
+            var cls = sb.ToString(0, n);
+            if (cls != "screenClass" && cls != "PPFrame" && !cls.Contains("screenClass", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!GetWindowRect(h, out var r)) return true;
+            if (r.Right - r.Left >= sw * 0.9 && r.Bottom - r.Top >= sh * 0.8)
+            {
+                found = true;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
     /// <summary>把窗口压到最顶层组里的最上面。</summary>
     public static void BringToTop(IntPtr hwnd) =>
         SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
@@ -59,6 +146,13 @@ internal static class NativeMethods
     /// <summary>把窗口请出最顶层组：从此它压不住任何置顶窗（比如设置页）。</summary>
     public static void MakeNotTopmost(IntPtr hwnd) =>
         SetWindowPos(hwnd, HwndNotTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+
+    /// <summary>置底：先退出最顶层组，再压到同级窗口的最下面（设置页打开期间用）。</summary>
+    public static void SendToBottom(IntPtr hwnd)
+    {
+        SetWindowPos(hwnd, HwndNotTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        SetWindowPos(hwnd, HwndBottom, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+    }
 
     /// <summary>鼠标穿透：打开后这一层的点击会落到下面的窗口。</summary>
     public static void SetClickThrough(IntPtr hwnd, bool on)

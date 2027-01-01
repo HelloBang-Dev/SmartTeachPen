@@ -13,7 +13,7 @@ public sealed class ToastWindow : Window
 
     public ToastWindow()
     {
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         Icon = AppIcons.Window;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
@@ -64,5 +64,6 @@ public sealed class ToastWindow : Window
         Activate();
     }
 }
+
 
 

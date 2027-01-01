@@ -29,8 +29,12 @@ public static class Tts
         {
             Task.Run(async () =>
             {
-                var ok = await EdgeTts.SpeakAsync(text, voice, rate);
-                if (ok) return;
+                // ① 之前合成过这句：直接放缓存，几乎零延迟
+                if (EdgeTts.TryPlayCached(text, voice, rate)) return;
+                // ② 没缓存就边说边下（首字几百毫秒就出声）
+                if (await EdgeTts.SpeakStreamAsync(text, voice, rate)) return;
+                // ③ 实在不行走整句合成，最后退回系统语音
+                if (await EdgeTts.SpeakAsync(text, voice, rate)) return;
                 // 断网 / 接口抽风：退回系统语音，别让人点完一句不响
                 Log.Warn("Edge 语音没合成出来，改用系统语音播这句");
                 SpeakSapi(text, rate, voice);
@@ -39,6 +43,33 @@ public static class Tts
         }
 
         SpeakSapi(text, rate, voice);
+    }
+
+    /// <summary>
+    /// 启动时把提醒常用句提前合成进磁盘缓存，正式播的时候直接读本地 mp3，几乎没有延迟。
+    /// 后台跑，不挡启动。
+    /// </summary>
+    public static void WarmReminders()
+    {
+        if (Engine() != "edge") return;
+        Task.Run(async () =>
+        {
+            try
+            {
+                var voice = App.Settings.TtsVoice;
+                var rate = (int)Math.Round(App.Settings.TtsRate);
+                await EdgeTts.WarmAsync(new[]
+                {
+                    "上课提醒。上课时间到了，请回到座位。",
+                    "下课提醒。下课时间到了，记得休息一下。",
+                    "放学提醒。今天的课程已经结束，请整理好物品，路上注意安全。",
+                    "上课提醒。准备上课，请回到座位并保持安静，做好上课准备。",
+                    "上课提醒。下节课为户外课程，请合理规划时间，做好上课准备。",
+                    "提醒"
+                }, voice, rate);
+            }
+            catch (Exception ex) { Log.Warn($"TTS 预热失败：{ex.Message}"); }
+        });
     }
 
     private static void SpeakSapi(string text, int rate, string voice)

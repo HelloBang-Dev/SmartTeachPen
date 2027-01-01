@@ -16,7 +16,7 @@ public sealed class MenuPopupWindow : Window
     public MenuPopupWindow(IEnumerable<(string Text, Action Act)> items, bool separatorAfterFirst = true)
     {
         Title = "SmartTeachPen 菜单";
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         Topmost = true;
@@ -82,12 +82,19 @@ public sealed class MenuPopupWindow : Window
     }
 }
 
-/// <summary>主栏左边的「批注笔」收纳栏：笔迹预览 + 笔类型 + 粗细 + 颜色。跟着主栏走，不进任务栏。</summary>
+/// <summary>
+/// 主栏左边的收纳栏：笔模式是「批注笔」（预览 + 笔类型 + 粗细 + 颜色），
+/// 橡皮模式是「橡皮」（擦除预览 + 大小 + 清屏 + 面积手掌擦开关）。
+/// 跟着主栏走，不进任务栏。
+/// </summary>
 public sealed class ToolPopupWindow : Window
 {
     private readonly AppSettings _cfg;
-    private readonly Avalonia.Controls.Shapes.Path _preview;
-    private readonly TextBlock _penValue;
+    private readonly Action? _clearAll;
+    private string _mode = "pen";
+
+    private Avalonia.Controls.Shapes.Path? _preview;
+    private TextBlock? _penValue;
     private readonly StackPanel _chips = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
     private readonly WrapPanel _dots = new() { ItemWidth = 34, ItemHeight = 34, Width = 204 };
 
@@ -104,11 +111,13 @@ public sealed class ToolPopupWindow : Window
         "#FF1B1B1F", "#FF1E3A8A", "#FFFF3B30", "#FF7ED321", "#FF0A84FF", "#FFBF5AF2"
     };
 
-    public ToolPopupWindow(AppSettings cfg)
+    public ToolPopupWindow(AppSettings cfg, string mode = "pen", Action? clearAll = null)
     {
         _cfg = cfg;
-        Title = "批注笔";
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        _clearAll = clearAll;
+        _mode = mode == "eraser" ? "eraser" : "pen";
+        Title = _mode == "eraser" ? "橡皮" : "批注笔";
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         Topmost = true;
@@ -118,6 +127,149 @@ public sealed class ToolPopupWindow : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
         Width = 300;
 
+        Rebuild();
+    }
+
+    /// <summary>在「笔」和「橡皮」两套内容之间切换，窗口位置不动。</summary>
+    public void SetMode(string mode)
+    {
+        var next = mode == "eraser" ? "eraser" : "pen";
+        if (next == _mode && Content is not null) return;
+        _mode = next;
+        Rebuild();
+    }
+
+    public string Mode => _mode;
+
+    private void Rebuild()
+    {
+        Title = _mode == "eraser" ? "橡皮" : "批注笔";
+
+        // _chips / _dots 是跨次复用的容器，重建前必须先脱离旧父级，
+        // 否则 Avalonia 会报 "already has a visual parent"，面板就切不过来了
+        (_chips.Parent as Panel)?.Children.Remove(_chips);
+        (_dots.Parent as Panel)?.Children.Remove(_dots);
+
+        var panel = _mode == "eraser" ? BuildEraser() : BuildPen();
+        Content = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Background = StpTheme.Brush(P.Surface),
+            BorderBrush = StpTheme.Brush(P.Border),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(14, 12),
+            BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 8, Blur = 24, Color = P.Shadow }),
+            Child = panel
+        };
+    }
+
+    // ---------------- 橡皮 ----------------
+
+    private Control BuildEraser()
+    {
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(Ui.Label("橡皮", 13.5, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+
+        // 擦除预览：一段灰线中间被圆擦掉一块，示意「只擦圆里这一段」
+        var preview = new Canvas { Height = 86 };
+        var bg = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Background = StpTheme.Brush(P.SurfaceAlt)
+        };
+        preview.Children.Add(bg);
+        var line = new Border
+        {
+            Height = 5,
+            Width = 200,
+            CornerRadius = new CornerRadius(3),
+            Background = StpTheme.Brush(Color.Parse("#8A202020"))
+        };
+        Canvas.SetLeft(line, 24);
+        Canvas.SetTop(line, 40);
+        preview.Children.Add(line);
+
+        var hole = new Border
+        {
+            Width = Math.Clamp(_cfg.EraserRadius * 0.9, 10, 70),
+            Height = Math.Clamp(_cfg.EraserRadius * 0.9, 10, 70),
+            CornerRadius = new CornerRadius(999),
+            Background = StpTheme.Brush(P.SurfaceAlt),
+            BorderBrush = StpTheme.Brush(P.Accent),
+            BorderThickness = new Thickness(1.5)
+        };
+        Canvas.SetLeft(hole, 112 - hole.Width / 2);
+        Canvas.SetTop(hole, 42 - hole.Height / 2);
+        preview.Children.Add(hole);
+        panel.Children.Add(preview);
+
+        var sizeHead = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        sizeHead.Children.Add(Ui.Label("大小", 11.5, StpTheme.Brush(P.TextMuted)));
+        var value = Ui.Label($"{_cfg.EraserRadius:0}", 11.5, StpTheme.Brush(P.Accent), FontWeight.SemiBold);
+        sizeHead.Children.Add(value);
+        Grid.SetColumn(value, 1);
+        panel.Children.Add(sizeHead);
+
+        var slider = new Slider { Minimum = 8, Maximum = 120, Value = _cfg.EraserRadius, TickFrequency = 1 };
+        slider.ValueChanged += (_, e) =>
+        {
+            _cfg.EraserRadius = Math.Round(e.NewValue);
+            _cfg.Save();
+            value.Text = $"{_cfg.EraserRadius:0}";
+            var d = Math.Clamp(_cfg.EraserRadius * 0.9, 10, 70);
+            hole.Width = d;
+            hole.Height = d;
+            Canvas.SetLeft(hole, 112 - d / 2);
+            Canvas.SetTop(hole, 42 - d / 2);
+        };
+        panel.Children.Add(slider);
+
+        panel.Children.Add(Ui.Label("只擦圆里那一段，笔画其余部分保留", 10.5, StpTheme.Brush(P.TextMuted)));
+
+        // 面积手掌擦开关：就地开关，不用跑去设置页
+        var palmRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        palmRow.Children.Add(Ui.Label("面积手掌擦", 11.5, StpTheme.Brush(P.Text)));
+        var palmToggle = new ToggleSwitch
+        {
+            IsChecked = App.Palm.Enabled,
+            OnContent = null,
+            OffContent = null,
+            MinWidth = 0
+        };
+        palmToggle.IsCheckedChanged += (_, _) =>
+        {
+            App.Palm.Enabled = palmToggle.IsChecked == true;
+            App.Palm.Save();
+        };
+        palmRow.Children.Add(palmToggle);
+        Grid.SetColumn(palmToggle, 1);
+        panel.Children.Add(palmRow);
+        panel.Children.Add(Ui.Label("手掌压屏就擦掉盖住的一块，不用先切橡皮", 10.5, StpTheme.Brush(P.TextMuted)));
+
+        var clearText = Ui.Label("清屏", 12, StpTheme.Brush(P.Accent), FontWeight.SemiBold);
+        clearText.HorizontalAlignment = HorizontalAlignment.Center;
+        var clear = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(0, 7),
+            Background = StpTheme.Brush(P.AccentSoft),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = clearText
+        };
+        clear.PointerReleased += (_, _) =>
+        {
+            _clearAll?.Invoke();
+            App.Capsule?.ShowToast("已清屏：撤销可以找回");
+        };
+        panel.Children.Add(clear);
+
+        return panel;
+    }
+
+    // ---------------- 笔 ----------------
+
+    private Control BuildPen()
+    {
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(Ui.Label("批注笔", 13.5, StpTheme.Brush(P.Text), FontWeight.SemiBold));
 
@@ -141,6 +293,7 @@ public sealed class ToolPopupWindow : Window
 
         // 笔类型
         panel.Children.Add(Ui.Label("笔类型", 11.5, StpTheme.Brush(P.TextMuted)));
+        _chips.Children.Clear();
         foreach (var (id, name) in PenTypes)
         {
             var chip = Chip(name, _cfg.PenType == id, () =>
@@ -168,13 +321,14 @@ public sealed class ToolPopupWindow : Window
         {
             _cfg.PenWidth = Math.Round(e.NewValue, 1);
             _cfg.Save();
-            _penValue.Text = $"{_cfg.PenWidth:0.0}";
+            if (_penValue is not null) _penValue.Text = $"{_cfg.PenWidth:0.0}";
             RefreshPreview();
         };
         panel.Children.Add(widthSlider);
 
         // 颜色
         panel.Children.Add(Ui.Label("颜色", 11.5, StpTheme.Brush(P.TextMuted)));
+        _dots.Children.Clear();
         foreach (var hex in PenColors)
         {
             var dot = new Border
@@ -202,17 +356,7 @@ public sealed class ToolPopupWindow : Window
         panel.Children.Add(_dots);
 
         panel.Children.Add(Ui.Label("按 Esc 退出批注", 10.5, StpTheme.Brush(P.TextMuted)));
-
-        Content = new Border
-        {
-            CornerRadius = new CornerRadius(12),
-            Background = StpTheme.Brush(P.Surface),
-            BorderBrush = StpTheme.Brush(P.Border),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(14, 12),
-            BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 8, Blur = 24, Color = P.Shadow }),
-            Child = panel
-        };
+        return panel;
     }
 
     /// <summary>预览用的正弦笔迹。</summary>
@@ -374,3 +518,4 @@ public static class UpdateCheck
         return 0;
     }
 }
+

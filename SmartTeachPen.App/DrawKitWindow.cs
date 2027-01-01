@@ -54,7 +54,7 @@ public sealed class DrawKitWindow : Window
         _cfg = cfg;
 
         Title = "形状与函数";
-        WindowDecorations = WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         Topmost = true;
@@ -420,6 +420,7 @@ public sealed class DrawKitWindow : Window
         }, DispatcherPriority.Loaded);
     }
 }
+
 
 
 

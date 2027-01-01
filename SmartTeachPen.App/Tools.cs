@@ -530,7 +530,7 @@ public sealed class FreezeLayer : Window
 {
     public FreezeLayer(CapturedShot shot, PixelRect area, double scaling)
     {
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Black;
         Topmost = true;
@@ -574,7 +574,7 @@ public sealed class SnipLayer : Window
         _scaling = scaling;
         _done = done;
 
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         Topmost = true;
@@ -674,6 +674,7 @@ public sealed class SnipLayer : Window
         }
     }
 }
+
 
 
 

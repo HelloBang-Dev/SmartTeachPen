@@ -27,7 +27,7 @@ public sealed class RollCallWindow : Window
         _cfg = cfg;
         Title = "点名 · SmartTeachPen";
         Icon = AppIcons.Window;
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         Width = 620;
@@ -166,9 +166,9 @@ public sealed class RollCallWindow : Window
         };
         ttsCard.Children.Add(Labeled("语音", voices));
 
-        var prefix = new TextBox { Text = _cfg.TtsPrefix, Width = 160, PlaceholderText = "请" };
+        var prefix = new TextBox { Text = _cfg.TtsPrefix, Width = 160, Watermark = "请" };
         prefix.TextChanged += (_, _) => { _cfg.TtsPrefix = prefix.Text ?? ""; _cfg.Save(); };
-        var suffix = new TextBox { Text = _cfg.TtsSuffix, Width = 200, PlaceholderText = "同学回答" };
+        var suffix = new TextBox { Text = _cfg.TtsSuffix, Width = 200, Watermark = "同学回答" };
         suffix.TextChanged += (_, _) => { _cfg.TtsSuffix = suffix.Text ?? ""; _cfg.Save(); };
         var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         line.Children.Add(Labeled("前缀", prefix));
@@ -315,5 +315,6 @@ public sealed class RollCallWindow : Window
         Tts.Speak(text, (int)_cfg.TtsRate, _cfg.TtsVoice);
     }
 }
+
 
 

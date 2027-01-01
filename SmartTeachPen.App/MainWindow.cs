@@ -18,27 +18,47 @@ public sealed class MainWindow : Window
     private PixelPoint _pressPos;
     private bool _capsuleDragging;
     private Point _capsuleFrom;
+    private PixelPoint _pressScreen;
+    private PixelPoint? _lastMoveScreen;
+    private PixelPoint _dbgTarget;
+    private bool _capsuleMoved;
     private bool _capsuleTouch;
     private Point _lpStart;
     private bool _lpArmed;
     private int _lpToken;
     private bool _lpFired;
     private SettingsWindow? _settings;
+    /// <summary>设置页开着：主栏整条退到后面，不跟设置页抢最上层。</summary>
+    private bool _settingsOpen;
     private ToastWindow? _toast;
     private DispatcherTimer? _toastTimer;
     private readonly EscHook _escHook = new();
     private ToolPopupWindow? _tools;
     private DrawKitWindow? _drawKit;
     private MenuPopupWindow? _menu;
-    private RollCallWindow? _roll;
+    private RollCallOverlay? _roll;
     private FreezeLayer? _freeze;
     private bool _presenting;
+    private bool _hiddenForShow;
     private DispatcherTimer? _watch;
+    // 切模式只切这两块的显隐，主栏控件不重建
+    private StackPanel? _paneNormal;
+    private StackPanel? _paneAnnot;
+    private Ui.CapButton? _btnAnnotate;
+    private Border? _btnEraser;
+    private Control? _eraserIcon;
 
     private Palette P => StpTheme.Current;
     private double S(double v) => v * _cfg.Scale;
 
     public bool Annotating => _annotating;
+
+    /// <summary>手掌擦自检（--palm-test）：切进批注态，铺线再模拟手掌擦。</summary>
+    public void PalmSelfTest(bool erase = true)
+    {
+        if (!_annotating) ToggleAnnotate();
+        DispatcherTimer.RunOnce(() => _layer.Ink.PalmSelfTest(erase), TimeSpan.FromMilliseconds(600));
+    }
 
     public MainWindow(AppSettings cfg)
     {
@@ -62,11 +82,11 @@ public sealed class MainWindow : Window
         // 批注层一被激活就会跑到主栏上面，主栏必须马上压回去，否则按钮点不到
         _layer.Activated += (_, _) => KeepOnTop();
 
-        // 键盘改笔/色/粗细后，主栏与收纳栏跟着重建，状态不会对不上
+        // 键盘改笔/色/粗细后，主栏与收纳栏跟着刷新，状态不会对不上（只切状态，不重建整条）
         _layer.ToolChanged += () =>
         {
-            Build();
-            if (_tools is { IsVisible: true }) { _tools.Close(); _tools = null; ToggleTools(); }
+            ApplyMode();
+            if (_tools is { IsVisible: true }) ShowToolPanel(_eraser ? "eraser" : "pen");
             KeepOnTop();
         };
         _layer.ToggleEraserRequested += ToggleEraser;
@@ -75,7 +95,7 @@ public sealed class MainWindow : Window
 
         Title = "SmartTeachPen";
         Icon = AppIcons.Window;
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         Topmost = true;
@@ -87,6 +107,15 @@ public sealed class MainWindow : Window
 
         StpTheme.Changed += Rebuild;
         WeatherService.Changed += OnWeatherChanged;
+
+        // 拖动诊断：把每帧"我要求的位置"和"窗口实际落到的位置"都记下来。
+        // 两者不一致就说明有别的东西在改 Position（系统重排、别的代码钉位置），一眼能看出来。
+        PositionChanged += (_, _) =>
+        {
+            if (_capsuleDragging)
+                Log.Info($"拖动位置：目标 {_dbgTarget.X},{_dbgTarget.Y} → 实际 {Position.X},{Position.Y}");
+        };
+
         Closed += (_, _) =>
         {
             StpTheme.Changed -= Rebuild;
@@ -108,28 +137,31 @@ public sealed class MainWindow : Window
     /// <summary>巡一次：保置顶 + 放映检测。</summary>
     private void Watch()
     {
-        if (!IsVisible) return;
-        // 整组一起抬：画布 → 笔面板 / 菜单 → 主栏，顺序不能乱，否则面板又被画布压住
-        KeepOnTop();
+        // 放映中主栏是收起的，这时也得继续巡，否则永远等不到放映结束
+        if (!IsVisible && !_hiddenForShow) return;
+        if (!_hiddenForShow) KeepOnTop();
 
-        var cls = NativeMethods.ForegroundClass();
-        var presenting = cls is "screenClass" or "PPFrame" or "wpp" ||
-                         cls.Contains("screenClass", StringComparison.OrdinalIgnoreCase);
+        var presenting = NativeMethods.Presenting();
         if (presenting != _presenting) SetPresenting(presenting);
     }
 
-    /// <summary>PPT / WPS 放映时：胶囊从右侧竖条切成屏幕底部的横条。</summary>
+    /// <summary>PPT / WPS 放映时主栏整条收起：底栏由 SmartTeachPPT 的深色横条提供，别再叠一条浅色的。</summary>
     private void SetPresenting(bool on)
     {
         _presenting = on;
-        Width = on ? double.NaN : S(92);
-        SizeToContent = on ? SizeToContent.WidthAndHeight : SizeToContent.Height;
-        Build();
         if (on)
-            Dispatcher.UIThread.Post(PlaceBottomBar, DispatcherPriority.Loaded);
-        else
-            Dispatcher.UIThread.Post(PlaceCapsule, DispatcherPriority.Loaded);
-        Log.Info(on ? "检测到放映，主栏切到底栏模式" : "放映结束，主栏回到右侧竖条");
+        {
+            _hiddenForShow = true;
+            Hide();
+            Log.Info("检测到放映，主栏收起，底栏交给 SmartTeachPPT");
+            return;
+        }
+
+        _hiddenForShow = false;
+        Show();
+        Build();
+        Dispatcher.UIThread.Post(PlaceCapsule, DispatcherPriority.Loaded);
+        Log.Info("放映结束，主栏回到右侧竖条");
     }
 
     /// <summary>底栏：贴屏幕下沿居中，留一条不挡字幕的边距。</summary>
@@ -187,16 +219,30 @@ public sealed class MainWindow : Window
 
     private void Build()
     {
+        // 重建会改窗口高度，Avalonia 顺手挪窗就是"自己往上跳"。这里只在重建后放回一次，
+        // 不做持续的尺寸监听：那种监听会在拖动时把窗口拉回旧位置，反而变成一直抖。
+        var keep = IsVisible ? Position : (PixelPoint?)null;
+        void RestoreAfterBuild()
+        {
+            if (keep is not { } k) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_capsuleDragging && Position != k) Position = k;
+            }, DispatcherPriority.Background);
+        }
+
         Ui.ShowCaptions = _cfg.CapsuleLabels;
         // 收纳态：整条收成一颗圆牌（logo + SmartTeachPen BETA），点一下展开，按住能拖
         if (!_presenting && !_expanded && !_annotating)
         {
             BuildCollapsed();
             Dispatcher.UIThread.Post(ClampOnScreen, DispatcherPriority.Loaded);
+            RestoreAfterBuild();
             return;
         }
 
-        if (!_presenting) Width = S(92);
+        // 窗口比胶囊宽一档：底部那颗圆球直径要大于胶囊，探出两侧才像把手
+        if (!_presenting) Width = S(116);
 
         var stack = new StackPanel
         {
@@ -229,6 +275,12 @@ public sealed class MainWindow : Window
             stack.Children.Add(weatherBar);
         }
 
+        // 三颗模式钮（选择 / 批注 / 橡皮）常驻同一位置，切模式只切下面两块内容的显隐，
+        // 不再整条胶囊重建 —— 那是「点半天才反应」的主要来源。
+        var modes = new StackPanel { Spacing = S(8), VerticalAlignment = VerticalAlignment.Center };
+        var normal = new StackPanel { Spacing = S(8), VerticalAlignment = VerticalAlignment.Center };
+        var annot = new StackPanel { Spacing = S(8), VerticalAlignment = VerticalAlignment.Center };
+
         // 主栏组件：顺序与显隐由「编辑主界面」（组件库 + 组件 + 预览）决定
         foreach (var id in CapsuleCatalog.Order(_cfg))
         {
@@ -240,38 +292,55 @@ public sealed class MainWindow : Window
             if (!_annotating && !_expanded &&
                 id is not (CapsuleCatalog.Select or CapsuleCatalog.Annotate or CapsuleCatalog.Eraser)) continue;
             var button = CapsuleItemButton(def);
-            if (button is not null) stack.Children.Add(button);
+            if (button is null) continue;
+            if (id is CapsuleCatalog.Select or CapsuleCatalog.Annotate or CapsuleCatalog.Eraser)
+                modes.Children.Add(button);
+            else
+                normal.Children.Add(button);
         }
 
-        if (_annotating)
+        // 批注模式专属工具：随模式显隐，不进组件库
+        annot.Children.Add(new Ui.CapButton("\uE7A7", "撤销", () => _layer.Undo(), _cfg.Scale, P));
+        annot.Children.Add(new Ui.CapButton("\uE74D", "清屏", () => _layer.Clear(), _cfg.Scale, P));
+        annot.Children.Add(new Ui.CapButton("\uE777", "超级恢复", SuperRestore, _cfg.Scale, P));
+        // 尺规、形状、函数都在「工具」圆牌里，批注栏不再重复放
+        annot.Children.Add(new Ui.CapButton("\uE722", "截图", Snip, _cfg.Scale, P));
+        annot.Children.Add(new Ui.CapButton("\uE769", "定格", Freeze, _cfg.Scale, P));
+        var throughBtn = new Ui.CapButton("\uE8B7", "穿透", ToggleClickThrough, _cfg.Scale, P, accentWhenActive: true);
+        throughBtn.Active = _clickThrough;
+        annot.Children.Add(throughBtn);
+
+        foreach (var item in App.Plugins.CapsuleItems)
         {
-            // 批注模式专属工具：随模式显隐，不进组件库
-            stack.Children.Add(new Ui.CapButton("\uE7A7", "撤销", () => _layer.Undo(), _cfg.Scale, P));
-            stack.Children.Add(new Ui.CapButton("\uE74D", "清屏", () => _layer.Clear(), _cfg.Scale, P));
-            stack.Children.Add(new Ui.CapButton("\uE777", "超级恢复", SuperRestore, _cfg.Scale, P));
-            // 尺规、形状、函数都在「工具」圆牌里，批注栏不再重复放
-            stack.Children.Add(new Ui.CapButton("\uE722", "截图", Snip, _cfg.Scale, P));
-            stack.Children.Add(new Ui.CapButton("\uE769", "定格", Freeze, _cfg.Scale, P));
-            var throughBtn = new Ui.CapButton("\uE8B7", "穿透", ToggleClickThrough, _cfg.Scale, P, accentWhenActive: true);
-            throughBtn.Active = _clickThrough;
-            stack.Children.Add(throughBtn);
+            // 插件的入口（拦截 / 扩展市场 / 作业看板 …）默认不上主栏，要自己在编辑界面里加
+            if (!CapsuleCatalog.ExplicitlyAdded(_cfg, item.Id)) continue;
+            var captured = item;
+            normal.Children.Add(new Ui.CapButton(captured.Glyph, captured.Tip, captured.OnInvoke, _cfg.Scale, P));
+        }
+
+        stack.Children.Add(modes);
+        stack.Children.Add(normal);
+        stack.Children.Add(annot);
+
+        _paneNormal = normal;
+        _paneAnnot = annot;
+        normal.IsVisible = _expanded || _annotating;
+        annot.IsVisible = _annotating;
+
+
+        // 收尾那颗品牌圆牌：直径比胶囊还宽，压在底边当「盖子」，一眼看出是能抓的把手。
+        // 竖条时它不进滚动内容（否则超出胶囊的部分会被 ScrollViewer 裁掉），改由外层 Grid 叠在底部。
+        Control? inlineBadge = null;
+        if (_presenting)
+        {
+            inlineBadge = LogoBadge();
+            stack.Children.Add(inlineBadge);
         }
         else
         {
-            foreach (var item in App.Plugins.CapsuleItems)
-            {
-                // 插件的入口（拦截 / 扩展市场 / 作业看板 …）默认不上主栏，要自己在编辑界面里加
-                if (!CapsuleCatalog.ExplicitlyAdded(_cfg, item.Id)) continue;
-                var captured = item;
-                stack.Children.Add(new Ui.CapButton(captured.Glyph, captured.Tip, captured.OnInvoke, _cfg.Scale, P));
-            }
+            // 球的上半截在胶囊里，给这半截让个位，别让最后一个按钮被压住
+            stack.Children.Add(new Border { Height = S(54) + S(12), Background = Brushes.Transparent });
         }
-
-
-        // 收尾那颗品牌圆牌：竖条时它不是排在胶囊里，而是盖在胶囊底边上（盖子），
-        // 圆牌收在胶囊下半圆里：不透明的地方被胶囊自己的圆角包住，底下没有方角边框露出来
-        var badge = LogoBadge();
-        stack.Children.Add(badge);
 
         // 主栏不许长到屏幕外：超过工作区高度就封顶，内容自己滚动
         var scr = Screens.Primary ?? Screens.All.FirstOrDefault();
@@ -288,6 +357,9 @@ public sealed class MainWindow : Window
 
         var root = new Border
         {
+            // 胶囊本体保持细条，窗口留出的宽度给底部圆球探出去
+            Width = _presenting ? double.NaN : S(92),
+            HorizontalAlignment = HorizontalAlignment.Center,
             // 上下都收成半圆：竖条就是一支完整的胶囊，两端都是圆弧，不再有方角
             CornerRadius = _presenting
                 ? new CornerRadius(S(30))
@@ -295,13 +367,6 @@ public sealed class MainWindow : Window
             Background = StpTheme.Brush(P.Surface),
             BorderBrush = StpTheme.Brush(P.Border),
             BorderThickness = new Thickness(1),
-            BoxShadow = new BoxShadows(new BoxShadow
-            {
-                OffsetX = 0,
-                OffsetY = S(6),
-                Blur = S(20),
-                Color = P.Shadow
-            }),
             Child = new Grid
             {
                 Children =
@@ -317,10 +382,25 @@ public sealed class MainWindow : Window
             }
         };
 
+        // 竖条：圆球挂在窗口层（挂在胶囊里就探不出底边），球心正好落在胶囊底沿，
+        // 上半截藏在胶囊内、下半截露出来当把手，球比胶囊宽，把胶囊底部的圆角完全盖住
+        var host = new Grid();
+        if (!_presenting)
+        {
+            root.Margin = new Thickness(0, 0, 0, S(58));
+            var ball = LogoBadge();
+            ball.VerticalAlignment = VerticalAlignment.Bottom;
+            ball.HorizontalAlignment = HorizontalAlignment.Center;
+            ball.Margin = new Thickness(0, 0, 0, S(4));
+            host.Children.Add(root);
+            host.Children.Add(ball);
+        }
+
         root.AddHandler(InputElement.PointerPressedEvent, OnCapsuleRightClick, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         HookLongPress(root);
-        Content = root;
+        Content = _presenting ? root : host;
         Dispatcher.UIThread.Post(ClampOnScreen, DispatcherPriority.Loaded);
+        RestoreAfterBuild();
     }
 
     /// <summary>收纳态的圆牌：一颗圆头像 + 品牌字，点一下展开，按住可拖。</summary>
@@ -367,13 +447,6 @@ public sealed class MainWindow : Window
             Background = StpTheme.Brush(P.Surface),
             BorderBrush = StpTheme.Brush(P.Border),
             BorderThickness = new Thickness(1),
-            BoxShadow = new BoxShadows(new BoxShadow
-            {
-                OffsetX = 0,
-                OffsetY = S(6),
-                Blur = S(20),
-                Color = P.Shadow
-            }),
             Cursor = new Cursor(StandardCursorType.Hand),
             Child = new StackPanel
             {
@@ -394,10 +467,11 @@ public sealed class MainWindow : Window
         Content = face;
     }
 
-    /// <summary>胶囊最底下那颗品牌圆牌：logo + 点一下进设置。</summary>
+    /// <summary>胶囊最底下那颗品牌圆牌：圆球带轮廓，看得出手能抓；按住拖动挪窗口，点一下展开/收纳。</summary>
     private Control LogoBadge()
     {
-        var size = S(_presenting ? 44 : 62);
+        var size = S(_presenting ? 44 : 108);
+        var rim = Math.Max(1, S(1.2));
         var badge = new Border
         {
             Width = size,
@@ -405,23 +479,40 @@ public sealed class MainWindow : Window
             CornerRadius = new CornerRadius(size / 2),
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, S(_presenting ? 4 : 8), 0, S(_presenting ? 4 : 12)),
-            Background = Brushes.Transparent,
+            // 圆球给一点底色 + 一圈轮廓，跟上面那排平铺按钮区分开，一眼看出它是能抓的把手
+            Background = StpTheme.Brush(P.SurfaceAlt),
+            BorderBrush = StpTheme.Brush(P.TextMuted),
+            BorderThickness = new Thickness(rim),
             Cursor = new Cursor(StandardCursorType.Hand),
             Child = new Image
             {
                 Source = AppIcons.Mark,
-                Width = S(_presenting ? 22 : 44),
+                Width = S(_presenting ? 22 : 54),
                 Height = S(_presenting ? 22 : 44),
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
-        ToolTip.SetTip(badge, $"SmartTeachPen {App.Version} · 拖动移动，点一下展开/收纳");
+        ToolTip.SetTip(badge, $"SmartTeachPen {App.Version} · 按住拖动，点一下展开/收纳");
+        // 指针一靠近轮廓就亮成主题色：告诉用户这颗球是可以抓的
+        badge.PointerEntered += (_, _) => badge.BorderBrush = StpTheme.Brush(P.Accent);
+        badge.PointerExited += (_, _) =>
+        {
+            if (!_capsuleDragging) badge.BorderBrush = StpTheme.Brush(P.TextMuted);
+        };
         // 圆牌当把手用：拖动挪窗口，点一下（没挪动）展开 / 收纳，不再跳设置
-        badge.PointerPressed += (_, e) => CapsulePress(e, badge);
+        badge.PointerPressed += (_, e) =>
+        {
+            badge.BorderBrush = StpTheme.Brush(P.Accent);
+            CapsulePress(e, badge);
+        };
         badge.PointerMoved += (_, e) => CapsuleMove(e);
-        badge.PointerReleased += (_, e) => CapsuleRelease(e);
+        badge.PointerReleased += (_, e) =>
+        {
+            badge.BorderBrush = StpTheme.Brush(P.TextMuted);
+            CapsuleRelease(e);
+        };
         return badge;
     }
 
@@ -509,19 +600,26 @@ public sealed class MainWindow : Window
 
             case CapsuleCatalog.Annotate:
             {
-                var btn = new Ui.CapButton(def.Glyph, _annotating ? "退出批注" : def.Tip,
-                    ToggleAnnotate, _cfg.Scale, P, accentWhenActive: true);
-                btn.Active = _annotating;
+                // 文案固定成「批注」，进出都点同一颗，靠 active 底色表示当前在不在批注
+                var btn = new Ui.CapButton(def.Glyph, "批注（再点一下退出）",
+                    TapAnnotate, _cfg.Scale, P, accentWhenActive: true);
+                btn.Active = _annotating && !_eraser;
+                _btnAnnotate = btn;
                 return btn;
             }
 
             case CapsuleCatalog.Eraser:
-                return IconCap(EraserIcon(),
-                    _annotating ? "橡皮（面积擦）" : "橡皮 · 没在批注就先开批注",
+            {
+                var icon = EraserIcon();
+                var cap = IconCap(icon, "橡皮（面积擦）",
                     TapEraser, accentWhenActive: true, active: _eraser, caption: "橡皮");
+                _eraserIcon = icon;
+                _btnEraser = cap;
+                return cap;
+            }
 
             case CapsuleCatalog.RollCall:
-                return new Ui.CapButton(def.Glyph, def.Tip, OpenRollCall, _cfg.Scale, P);
+                return new Ui.CapButton(def.Glyph, def.Tip, () => OpenRollCall(), _cfg.Scale, P);
 
             case CapsuleCatalog.Tools:
                 // 工具：尺规 / 形状 / 函数，外加截图、定格、穿透几个小工具
@@ -546,18 +644,39 @@ public sealed class MainWindow : Window
     private Control EraserIcon() =>
         Ui.Glyph("\uE75C", 19 * _cfg.Scale, StpTheme.Brush(_eraser ? P.Accent : P.Text));
 
+    /// <summary>
+    /// 点「批注」：在橡皮上就是切回笔（画布继续批注，只是不再擦）；
+    /// 不在橡皮才走原来的「进/退批注」。
+    /// </summary>
+    private void TapAnnotate()
+    {
+        if (_annotating && _eraser)
+        {
+            _eraser = false;
+            _layer.SetEraser(false);
+            ApplyMode();
+            ShowToolPanel("pen");
+            KeepOnTop();
+            ShowToast("笔模式：可以批注了");
+            return;
+        }
+        ToggleAnnotate();
+    }
+
     /// <summary>选择 = 鼠标模式：退出批注、关掉穿透，鼠标交回系统。</summary>
     private void SelectMode()
     {
         if (_annotating) ToggleAnnotate();
         if (_clickThrough) ToggleClickThrough();
         _eraser = false;
-        Build();
+        // 画布也要真的退出橡皮，否则下次进批注还是擦不掉这个残留
+        _layer.SetEraser(false);
+        ApplyMode();
         KeepOnTop();
         ShowToast("鼠标模式：可以正常点选了");
     }
 
-    /// <summary>点橡皮：没在批注就先开批注并把橡皮打开，已经在批注就纯切橡皮。</summary>
+    /// <summary>点橡皮：没在批注就先开批注，然后弹「橡皮」面板（不是笔面板）；已经在批注就直接切橡皮。</summary>
     private void TapEraser()
     {
         if (!_annotating)
@@ -565,12 +684,20 @@ public sealed class MainWindow : Window
             ToggleAnnotate();
             _eraser = true;
             _layer.SetEraser(true);
-            Build();
+            ApplyMode();
+            ShowToolPanel("eraser");
             KeepOnTop();
-            ShowToast("橡皮已打开：按住拖过去就是面积擦");
+            ShowToast("橡皮已打开：拖过去就是面积擦");
             return;
         }
-        ToggleEraser();
+        if (!_eraser)
+        {
+            _eraser = true;
+            _layer.SetEraser(true);
+            ApplyMode();
+        }
+        ShowToolPanel("eraser");
+        KeepOnTop();
     }
 
     private string WeatherTip()
@@ -599,8 +726,12 @@ public sealed class MainWindow : Window
     /// <summary>按当前窗口真实尺寸把主栏夹回工作区，主栏变高后底部圆牌不会被挤出屏幕。</summary>
     private void ClampOnScreen()
     {
+        // 拖动中一律不夹：手指在带着窗口走，任何自动挪位置都会变成"跳一下"
+        if (_capsuleDragging) return;
         var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
         if (screen is null) return;
+        // 尺寸还没量出来（刚重建那一瞬间 Bounds 是 0）就别夹，否则会把主栏甩到左上角
+        if (Bounds.Width < 10 || Bounds.Height < 10) return;
         var wa = screen.WorkingArea;
         var scale = RenderScaling <= 0 ? 1 : RenderScaling;
         var w = (int)(Bounds.Width * scale);
@@ -625,7 +756,7 @@ public sealed class MainWindow : Window
 
         var wa = screen.WorkingArea;
         var scale = screen.Scaling;
-        var widthPx = (int)(S(92) * scale);
+        var widthPx = (int)(S(116) * scale);
 
         int x, y;
         if (_cfg.CapsuleX >= 0 && _cfg.CapsuleY >= 0)
@@ -675,23 +806,28 @@ public sealed class MainWindow : Window
                 _layer.Clear();
             }
             _layer.Leave();
+            // 窗口是复用的，穿透样式必须显式清掉，否则下次进批注整层点不动
+            _layer.SetClickThrough(false);
             _escHook.Uninstall();
             _annotating = false;
             _eraser = false;
             _clickThrough = false;
-            Build();
+            ApplyMode();
             Log.Info("退出批注");
         }
         else
         {
             _annotating = true;
+            _layer.SetClickThrough(false);
             _layer.Enter();
+            // 画布是本轮状态的真身：进批注时把橡皮同步过去，别让它还停在上一轮的橡皮上
+            _layer.SetEraser(_eraser);
             if (_cfg.RulerMode != "off") _layer.SetRuler(_cfg.RulerMode);
             _escHook.Install();
-            Build();
+            ApplyMode();
             KeepOnTop();
-            // 进批注就把「批注笔」收纳栏摆到主栏左边，跟截图里一样是伸出来的
-            if (_tools is null || !_tools.IsVisible) ToggleTools();
+            // 进批注就把收纳栏摆到主栏左边；已经在橡皮上就直接给橡皮面板
+            ShowToolPanel(_eraser ? "eraser" : "pen");
             ShowToast("批注中：Esc 退出 ·「穿透」可操作下面课件");
             Log.Info("进入批注");
         }
@@ -725,32 +861,118 @@ public sealed class MainWindow : Window
             if (Math.Abs(p.X - _lpStart.X) + Math.Abs(p.Y - _lpStart.Y) > 10) StopLongPress();
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
 
+        // 拖动也走隧道：按在按钮上时按钮会吃掉 PointerMoved，不隧道会拖两下就断，像不听使唤
+        root.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            if (_capsuleDragging) CapsuleMove(e);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
+
         root.AddHandler(InputElement.PointerReleasedEvent, (_, _) => StopLongPress(),
             Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
     }
 
     private void StopLongPress() => _lpArmed = false;
 
+    /// <summary>
+    /// 客户区内坐标 → 屏幕物理像素。刻意不用 TopLevel.PointToScreen：它内部读的是系统账本上
+    /// 可能还滞后一帧的窗口位置，拖动时会一帧错一帧对，看着就是抖。这里用我们自己设定的 Position。
+    /// </summary>
+    private PixelPoint WindowPoint(PointerEventArgs e)
+    {
+        var p = e.GetPosition(this);
+        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
+        return new PixelPoint(Position.X + (int)Math.Round(p.X * scale),
+                              Position.Y + (int)Math.Round(p.Y * scale));
+    }
+
     private void CapsulePress(PointerPressedEventArgs e, Control owner)
     {
         if (!Ui.IsPress(e, this)) return;
         _pressPos = Position;
+        _dbgTarget = _pressPos;
         _capsuleFrom = e.GetPosition(this);
+        // 拖动位移一律用「与窗口位置无关的屏幕物理像素」算：窗口自己在动，任何依赖窗口坐标系的量
+        // 都会变成反馈回路（一拖就来回蹦）。
+        _pressScreen = NativeMethods.Cursor() ?? WindowPoint(e);
+        _capsuleMoved = false;
         _capsuleDragging = true;
         _capsuleTouch = e.Pointer.Type is PointerType.Touch or PointerType.Pen;
+        _lastMoveScreen = _pressScreen;
         e.Pointer.Capture(owner);
     }
 
     private void CapsuleMove(PointerEventArgs e)
     {
         if (!_capsuleDragging) return;
-        var p = e.GetPosition(this);
+        if (e.Pointer.Captured is null) { _capsuleDragging = false; return; }
+
+        // 鼠标直接读光标物理坐标（与窗口位置完全无关，最可靠）；
+        // 手指/笔没有光标，用「我们自己设的 Position + 客户区内坐标」手算屏幕点，也不走 PointToScreen
+        var now = _capsuleTouch
+            ? WindowPoint(e)
+            : (NativeMethods.Cursor() ?? WindowPoint(e));
+        var dx = now.X - _pressScreen.X;
+        var dy = now.Y - _pressScreen.Y;
+
+        var prevScreen = _lastMoveScreen;
+
+        // 单帧蹦得离谱（>400px）说明这一帧的坐标是坏的（窗口位置滞后、指针重捕获），直接丢掉
+        if (prevScreen is { } last)
+        {
+            if (Math.Abs(now.X - last.X) > 400 || Math.Abs(now.Y - last.Y) > 400)
+            {
+                Log.Info($"拖动：丢弃异常帧 ({now.X - last.X},{now.Y - last.Y})");
+                return;
+            }
+        }
+        _lastMoveScreen = now;
+
+        if (!_capsuleMoved)
+        {
+            var threshold = _capsuleTouch ? 12 : 5;
+            if (Math.Abs(dx) < threshold && Math.Abs(dy) < threshold) return;
+            _capsuleMoved = true;
+            Log.Info($"主栏开拖：屏幕位移 {dx},{dy} → 目标 {_pressPos.X + dx},{_pressPos.Y + dy}");
+        }
+
+        ApplyDrag(now, prevScreen);
+    }
+
+    /// <summary>
+    /// 拖动真正落地的一步：按相邻两帧的屏幕位移把窗口挪过去，夹在工作区里。
+    /// 鼠标和手指走的是同一个函数，`--drag-test` 自测也调它，改了这里就等于改了两条路径。
+    /// </summary>
+    private void ApplyDrag(PixelPoint now, PixelPoint? prev)
+    {
         var scale = RenderScaling <= 0 ? 1 : RenderScaling;
-        var dx = (p.X - _capsuleFrom.X) * scale;
-        var dy = (p.Y - _capsuleFrom.Y) * scale;
-        var threshold = _capsuleTouch ? 10 : 3;
-        if (Math.Abs(dx) < threshold && Math.Abs(dy) < threshold) return;
-        Position = new PixelPoint((int)(_pressPos.X + dx), (int)(_pressPos.Y + dy));
+
+        // 位移一律用「相邻两帧的增量」累加到上一帧的目标位置：
+        // ① 鼠标坐标绝对准确，增量累加与"起点 + 总位移"等价；
+        // ② 手指/笔坐标是"窗口内位置 + 窗口位置"推出来的，万一系统那边的窗口位置慢一帧，
+        //    总位移会把这一帧的误差放大成跳跃，而差分里误差正好抵消。
+        // 累加基准用 _dbgTarget（我们自己上一帧要求的位置），不回读 Position（异步生效，慢半拍就一帧一飘）。
+        var aim = prev is { } p
+            ? new PixelPoint(_dbgTarget.X + (now.X - p.X), _dbgTarget.Y + (now.Y - p.Y))
+            : new PixelPoint(_pressPos.X + (now.X - _pressScreen.X), _pressPos.Y + (now.Y - _pressScreen.Y));
+
+        var x = aim.X;
+        var y = aim.Y;
+
+        // 类型化拖动：跟着手指走，但任何地方都不许出工作区、不贴边框
+        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        if (screen is not null)
+        {
+            var wa = screen.WorkingArea;
+            var gap = (int)(12 * scale);
+            var w = (int)(Bounds.Width * scale);
+            var h = (int)(Bounds.Height * scale);
+            x = Math.Clamp(x, wa.X + gap, Math.Max(wa.X + gap, wa.X + wa.Width - w - gap));
+            y = Math.Clamp(y, wa.Y + gap, Math.Max(wa.Y + gap, wa.Y + wa.Height - h - gap));
+        }
+
+        var target = new PixelPoint(x, y);
+        _dbgTarget = target;
+        if (target != Position) Position = target;
     }
 
     private void CapsuleRelease(PointerReleasedEventArgs e)
@@ -759,14 +981,77 @@ public sealed class MainWindow : Window
         _capsuleDragging = false;
         e.Pointer.Capture(null);
         if (_lpFired) { _lpFired = false; return; }
-        if (Position == _pressPos) ToggleExpand();
+        var clicked = !_capsuleMoved;
+        _capsuleMoved = false;
+        ClampOnScreen();   // 松手才夹一次，保证不会停在屏幕外或贴着边框
         _cfg.CapsuleX = Position.X;
         _cfg.CapsuleY = Position.Y;
         _cfg.Save();
+        // 一点都没挪才算点击；挪过就不能再触发展开，否则拖完一松手又展开一次
+        if (clicked) ToggleExpand();
     }
 
     /// <summary>调试用（--annotate）：直接进批注模式，省得手点主栏。</summary>
     public void ToggleAnnotateDebug() => ToggleAnnotate();
+
+    /// <summary>调试用：--eraser-panel 直接进批注并弹橡皮面板。</summary>
+    public void EraserPanelDebug() => TapEraser();
+
+    /// <summary>调试用：--drag-test 在程序里模拟一次拖动，逐步核对窗口有没有被别的逻辑拽回去。</summary>
+    public async void DragSelfTest()
+    {
+        await Task.Delay(900);
+        var start = Position;
+        _pressPos = start;
+        _dbgTarget = start;
+        _pressScreen = new PixelPoint(start.X + 40, start.Y + 200);
+        _lastMoveScreen = _pressScreen;
+        _capsuleMoved = true;
+        _capsuleDragging = true;
+        Log.Info($"拖动自测：起点 {start.X},{start.Y}，窗口 {Bounds.Width:0}x{Bounds.Height:0}");
+        var bad = 0;
+        for (var i = 1; i <= 24; i++)
+        {
+            var now = new PixelPoint(_pressScreen.X - 18 * i, _pressScreen.Y - 5 * i);
+            var prev = _lastMoveScreen;
+            _lastMoveScreen = now;
+            ApplyDrag(now, prev);          // 与鼠标、手指走的是同一个函数
+            await Task.Delay(40);
+            var want = new PixelPoint(start.X - 18 * i, start.Y - 5 * i);
+            var ok = Position == want;
+            if (!ok) bad++;
+            Log.Info($"  步 {i}：期望 {want.X},{want.Y} → 实际 {Position.X},{Position.Y} {(ok ? "OK" : "偏了")}");
+        }
+        _capsuleDragging = false;
+        Log.Info(bad == 0
+            ? "拖动自测结论：24 步全部跟手，窗口位置没有被任何逻辑拉回。"
+            : $"拖动自测结论：{bad}/24 步位置偏了，还有代码在改 Position。");
+    }
+
+    /// <summary>调试用：--mode-cycle 走一遍「批注 → 橡皮 → 笔」，把三态状态打进日志。</summary>
+    public void ModeCycleDebug()
+    {
+        try
+        {
+            if (!_annotating) ToggleAnnotate();
+            Log.Info($"自检 ①批注态：批注={_annotating} 橡皮={_eraser} 画布橡皮={_layer.Ink.IsErasing} 面板={_tools?.Mode ?? "无"}");
+            TapEraser();
+            Log.Info($"自检 ②橡皮态：批注={_annotating} 橡皮={_eraser} 画布橡皮={_layer.Ink.IsErasing} 面板={_tools?.Mode ?? "无"}");
+            TapAnnotate();
+            Log.Info($"自检 ③笔态：批注={_annotating} 橡皮={_eraser} 画布橡皮={_layer.Ink.IsErasing} 面板={_tools?.Mode ?? "无"}");
+
+            // ④ 常见的「橡皮 → 选择 → 再进批注」：进批注后必须是笔，否则拖过去只会擦
+            TapEraser();
+            SelectMode();
+            Log.Info($"自检 ④选择态：批注={_annotating} 橡皮={_eraser} 画布橡皮={_layer.Ink.IsErasing}");
+            ToggleAnnotate();
+            Log.Info($"自检 ⑤再进批注：批注={_annotating} 橡皮={_eraser} 画布橡皮={_layer.Ink.IsErasing} 面板={_tools?.Mode ?? "无"}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("三态自检异常", ex);
+        }
+    }
 
     public void OpenDrawKitDebug() => ToggleDrawKit();
 
@@ -852,6 +1137,9 @@ public sealed class MainWindow : Window
     /// </summary>
     private void KeepOnTop()
     {
+        // 设置页开着时主栏整条退到后面：否则主栏/画布一直抢最上层，设置页在下面点不到
+        if (_settingsOpen) return;
+
         var layer = _layer.Handle;
         if (layer != IntPtr.Zero) NativeMethods.BringToTop(layer);
 
@@ -903,10 +1191,72 @@ public sealed class MainWindow : Window
     {
         _eraser = !_eraser;
         _layer.SetEraser(_eraser);
-        Build();
+        ApplyMode();
+        // 收纳栏跟着切：开橡皮看橡皮面板，关橡皮回笔面板
+        ShowToolPanel(_eraser ? "eraser" : "pen");
     }
 
-    /// <summary>笔宽 / 橡皮大小的浮动面板，贴着主栏左侧。</summary>
+    /// <summary>
+    /// 模式切换的轻量路径：只切「普通 / 批注」两块内容的显隐 + 三颗模式钮的亮灭，
+    /// 一棵控件树都不重建，所以从板书切到选择、再切回橡皮都是立刻响应。
+    /// </summary>
+    private void ApplyMode()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        // 收纳态（圆牌）与展开态外观完全不同，那两个方向必须重建一次；
+        // 展开态里来回切「选择 / 批注 / 橡皮」就只做显隐，一次重建都没有。
+        if (_paneNormal is null || _paneAnnot is null || (!_expanded && !_annotating))
+        {
+            Build();
+            Log.Info($"模式切换（重建）批注={_annotating} 橡皮={_eraser} {sw.ElapsedMilliseconds}ms");
+            return;
+        }
+
+        _paneNormal.IsVisible = _expanded || _annotating;
+        _paneAnnot.IsVisible = _annotating;
+        if (_btnAnnotate is not null) _btnAnnotate.Active = _annotating && !_eraser;
+
+        if (_btnEraser is not null)
+        {
+            _btnEraser.Background = _eraser ? StpTheme.Brush(P.AccentSoft) : Brushes.Transparent;
+            if (_eraserIcon is TextBlock tb)
+                tb.Foreground = StpTheme.Brush(_eraser ? P.Accent : P.Text);
+            else if (_eraserIcon is Avalonia.Controls.Shapes.Path ep)
+                ep.Stroke = StpTheme.Brush(_eraser ? P.Accent : P.Text);
+        }
+        KeepOnTop();
+        // 内容块显隐后高度变了，主栏要重新夹回工作区，别让底部圆牌伸出屏幕
+        Dispatcher.UIThread.Post(ClampOnScreen, DispatcherPriority.Loaded);
+        Log.Info($"模式切换 批注={_annotating} 橡皮={_eraser} {sw.ElapsedMilliseconds}ms");
+    }
+
+    /// <summary>
+    /// 笔 / 橡皮的收纳栏，贴着主栏左侧弹出。mode 取 "pen" 或 "eraser"；
+    /// 面板已经开着就原地换内容，不闪一下。
+    /// </summary>
+    private void ShowToolPanel(string mode)
+    {
+        try
+        {
+            if (_tools is not null && _tools.IsVisible)
+            {
+                _tools.SetMode(mode);
+                return;
+            }
+            _tools = new ToolPopupWindow(_cfg, mode, () => _layer.Clear());
+            _tools.Closed += (_, _) => _tools = null;
+            var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+            var scaling = screen?.Scaling ?? 1;
+            _tools.ShowBeside(Position, S(92) * scaling, scaling);
+        }
+        catch (Exception ex)
+        {
+            // 面板出问题不能连累模式切换：橡皮/笔该切还得切
+            Log.Error($"收纳栏（{mode}）打开失败", ex);
+        }
+    }
+
+    /// <summary>笔按钮：面板开着就收起来，关着就按当前模式弹出来。</summary>
     private void ToggleTools()
     {
         if (_tools is not null && _tools.IsVisible)
@@ -915,11 +1265,7 @@ public sealed class MainWindow : Window
             _tools = null;
             return;
         }
-        _tools = new ToolPopupWindow(_cfg);
-        _tools.Closed += (_, _) => _tools = null;
-        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
-        var scaling = screen?.Scaling ?? 1;
-        _tools.ShowBeside(Position, S(92) * scaling, scaling);
+        ShowToolPanel(_eraser ? "eraser" : "pen");
     }
 
     /// <summary>形状 / 函数 / 尺规 面板。</summary>
@@ -1061,16 +1407,50 @@ public sealed class MainWindow : Window
         }
     }
 
-    public void OpenRollCall()
+    /// <summary>点名：一点就出。浮窗渠道弹大卡片当场抽；STI 渠道直接把名字推到顶栏那一条。</summary>
+    public void OpenRollCall(bool demo = false)
     {
-        if (_roll is not null && _roll.IsVisible)
+        // STI 渠道：不占屏幕中间，点一下就抽一位推顶栏；顶栏不在线才回落浮窗
+        if (!demo && string.Equals(_cfg.RollCallChannel, "sti", StringComparison.OrdinalIgnoreCase))
         {
-            _roll.Activate();
-            return;
+            App.RollNames.EnsureLoaded(_cfg.RollCallListPath);
+            if (App.RollNames.All.Count == 0)
+            {
+                ShowToast("还没导入名单");
+                return;
+            }
+            var name = App.RollNames.Pick(_cfg.RollCallNoRepeat);
+            if (name is null)
+            {
+                ShowToast("这一轮已经抽完了");
+                return;
+            }
+            if (RollCallBridge.Push("点名", name, "\uE716", 6))
+            {
+                if (_cfg.TtsEnabled) Tts.Speak($"{_cfg.TtsPrefix}{name}{_cfg.TtsSuffix}", (int)_cfg.TtsRate, _cfg.TtsVoice);
+                Log.Info($"点名（STI 顶栏）：{name}（{App.RollNames.Used.Count}/{App.RollNames.All.Count}）");
+                return;
+            }
+            ShowToast("STI 顶栏没在，已改用浮窗");
         }
-        _roll = new RollCallWindow(_cfg);
+
+        if (_roll is { IsVisible: true })
+        {
+            _roll.Close();
+            _roll = null;
+        }
+        _roll = new RollCallOverlay(_cfg, demo
+            ? new[] { "王沐辰", "李思源", "张一诺", "陈嘉禾", "周予安", "吴知远", "郑清越", "孙悦然" }
+            : null);
         _roll.Closed += (_, _) => _roll = null;
         _roll.Show();
+        KeepOnTop();
+    }
+
+    /// <summary>插件设置页列表变了：设置窗如果开着，立刻重建导航。</summary>
+    public void RefreshSettingsPages()
+    {
+        if (_settings is { IsVisible: true }) _settings.RefreshPages();
     }
 
     public void OpenSettings(string? startPageId = null)
@@ -1079,9 +1459,11 @@ public sealed class MainWindow : Window
         if (_settings is not null && _settings.IsVisible)
         {
             _settings.Activate();
-            KeepOnTop();
             return;
         }
+        // 打开设置先退回「选择」模式：批注层不拦鼠标，主栏和画布也退到后面，设置页才好操作
+        if (_annotating) ToggleAnnotate();
+        EnterSettingsMode();
         try
         {
             _settings = new SettingsWindow(_cfg, startPageId);
@@ -1090,19 +1472,45 @@ public sealed class MainWindow : Window
         {
             // 某一页画崩了不能让整窗消失，记日志、给个提示就退回主栏
             Log.Error("设置页打开失败", ex);
+            LeaveSettingsMode();
             ShowToast("设置页打开失败，详情见日志");
             return;
         }
         _settings.Closed += (_, _) =>
         {
+            Log.Info("设置窗已关闭");
             _settings = null;
-            KeepOnTop(); // 设置页关掉，批注层回到直接压在下面
+            LeaveSettingsMode(); // 设置页关掉：主栏回到最上层
         };
-        // 设置页每次被点回来都重压一次，保证它不会掉到画布下面
-        _settings.Activated += (_, _) => KeepOnTop();
         _settings.Show();
         _settings.Activate();
+        Log.Info($"设置窗已显示：可见={_settings.IsVisible} 位置={_settings.Position} 尺寸={_settings.Bounds.Width:0}x{_settings.Bounds.Height:0} 状态={_settings.WindowState}");
+    }
+
+    /// <summary>设置模式：主栏与画布退到同级窗口最下面，设置页自然浮在上面。</summary>
+    private void EnterSettingsMode()
+    {
+        _settingsOpen = true;
+        SendBehind();
+        Log.Info("设置模式：主栏置底");
+    }
+
+    /// <summary>退出设置模式：主栏重新抢回最顶层。</summary>
+    private void LeaveSettingsMode()
+    {
+        _settingsOpen = false;
         KeepOnTop();
+        Log.Info("设置模式结束：主栏恢复置顶");
+    }
+
+    /// <summary>把主栏、批注层、收纳栏一起压到最底（只在设置期间用）。</summary>
+    private void SendBehind()
+    {
+        void Down(IntPtr h) { if (h != IntPtr.Zero) NativeMethods.SendToBottom(h); }
+        try { Down(_layer.Handle); } catch { }
+        Down(TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
+        Down(_tools is { IsVisible: true } ? _tools.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero : IntPtr.Zero);
+        Down(_drawKit is { IsVisible: true } ? _drawKit.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero : IntPtr.Zero);
     }
 
     /// <summary>设置页改了尺规默认值后，同步到批注层。</summary>
@@ -1143,6 +1551,13 @@ public sealed class MainWindow : Window
         Environment.Exit(0);
     }
 }
+
+
+
+
+
+
+
 
 
 

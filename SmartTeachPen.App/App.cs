@@ -13,6 +13,37 @@ public sealed class App : Application
     public static TrayHost? Tray { get; private set; }
     public static PluginService Plugins { get; private set; } = null!;
 
+    /// <summary>手掌擦校准档案（手掌面积/等效半径/开关）。</summary>
+    public static PalmProfile Palm { get; private set; } = PalmProfile.Load();
+
+    /// <summary>当前屏幕每像素多少毫米（X 方向，读自 EDID）。手掌判定全靠它。</summary>
+    public static double PalmMmPerPx { get; set; } = 0.264;
+
+    /// <summary>点名名单和「这一轮抽过谁」：浮窗与 STI 顶栏两条展示渠道共用。</summary>
+    public static NamePicker RollNames { get; } = new();
+
+    /// <summary>屏幕物理尺寸标定一次，多屏切换时再调。</summary>
+    public static void CalibrateScreen(Avalonia.Controls.Window? win)
+    {
+        try
+        {
+            var screens = win?.Screens;
+            var scr = screens?.Primary ?? screens?.All.FirstOrDefault();
+            if (scr is null) return;
+            var w = (int)(scr.Bounds.Width + 0.5);
+            var h = (int)(scr.Bounds.Height + 0.5);
+            ScreenMm.Init(w, h);
+            var mm = ScreenMm.MmPerPx(w, h);
+            PalmMmPerPx = mm.X > 0 ? mm.X : 0.264;
+            Log.Info($"屏幕物理尺寸 {(int)ScreenMm.WidthMm}×{(int)ScreenMm.HeightMm}mm " +
+                     $"(EDID={ScreenMm.FromEdid}) → {PalmMmPerPx:0.0000} mm/px @ {w}×{h}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("屏幕物理尺寸标定失败", ex);
+        }
+    }
+
     /// <summary>对外显示的版本号（预览版带 BETA 后缀，更新页/关于页/开启动画/提示弹窗统一用它）。</summary>
     public const string VersionTag = "1.1.01BETA";
 
@@ -26,6 +57,48 @@ public sealed class App : Application
     private static SplashWindow? _splash;
     private static OobeWindow? _oobe;
     private static FluentAvalonia.Styling.FluentAvaloniaTheme? _fluent;
+
+    /// <summary>
+    /// 让用户挑一个文件（导入插件包用）。filter 取 "stpspi" 或 "cipx"；取消/失败时回调收到 null。
+    /// 插件通过 IStpHost.PickFile 调进来，这里统一用主栏窗口当顶层，回调回 UI 线程。
+    /// </summary>
+    public static void PickFileAsync(string filter, string title, Action<string?> then)
+    {
+        var ext = (filter ?? "").Trim().TrimStart('.');
+        if (ext.Length == 0) ext = "stpspi";
+        var top = (Avalonia.Controls.TopLevel?)Capsule
+                  ?? (Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (top is null)
+        {
+            then(null);
+            return;
+        }
+
+        Dispatcher.UIThread.Post(async () =>
+        {
+            try
+            {
+                var result = await top.StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+                {
+                    Title = title,
+                    AllowMultiple = false,
+                    FileTypeFilter = new[]
+                    {
+                        new Avalonia.Platform.Storage.FilePickerFileType($"SmartTeachPen 插件包（.{ext}）")
+                        {
+                            Patterns = new[] { "*." + ext }
+                        }
+                    }
+                });
+                then(result.Count > 0 ? result[0].Path.LocalPath : null);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("选文件失败", ex);
+                then(null);
+            }
+        });
+    }
 
     public override void Initialize()
     {
@@ -113,11 +186,17 @@ public sealed class App : Application
             }
 
             Plugins = new PluginService();
+            // 插件设置页一到齐就让设置窗重建导航：每个带设置界面的插件都单独一项，不用关窗重开
+            Plugins.SettingsChanged += () => Dispatcher.UIThread.Post(() =>
+            {
+                try { Capsule?.RefreshSettingsPages(); } catch { }
+            }, DispatcherPriority.Background);
 
             // 天气：先读缓存垫上，再按配置的间隔刷新；STI 看板读的就是这份缓存
             WeatherService.LoadCache();
 
             Capsule = new MainWindow(Settings);
+            CalibrateScreen(Capsule);
 
             // 开启动画：这段期间屏幕上只许有 splash，主栏要等动画走完才 Show
             try
@@ -156,6 +235,9 @@ public sealed class App : Application
 
             Tray = new TrayHost(Capsule);
 
+            // 提醒常用句提前合成进缓存：上课提醒响的时候不用等网络
+            Tts.WarmReminders();
+
             // 「开机时自动检查更新」：启动 6 秒后静默查一次，结果和时间写回配置（更新页就看这份）
             if (Settings.CheckUpdateOnStart)
                 DispatcherTimer.RunOnce(() => _ = SilentUpdateCheck(), TimeSpan.FromSeconds(6));
@@ -171,10 +253,88 @@ public sealed class App : Application
                 _weatherTimer.Start();
             }
 
+            if (Environment.GetCommandLineArgs().Any(a =>
+                    a.Equals("--rollcall", StringComparison.OrdinalIgnoreCase) ||
+                    a.Equals("--rollcall-demo", StringComparison.OrdinalIgnoreCase) ||
+                    a.Equals("--rollcall-sti", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--rollcall 直接弹点名浮层；--rollcall-demo 用内置示例名单，不动用户配置；
+                // --rollcall-sti 临时把渠道切成 STI 顶栏，看名字有没有推到那一条上
+                var rcDemo = Environment.GetCommandLineArgs().Any(a => a.Equals("--rollcall-demo", StringComparison.OrdinalIgnoreCase));
+                if (Environment.GetCommandLineArgs().Any(a => a.Equals("--rollcall-sti", StringComparison.OrdinalIgnoreCase)))
+                    Settings.RollCallChannel = "sti";
+                var rcTries = 0;
+                var stiTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++rcTries < 80) return true;
+                    // STI 渠道要等插件加载完（顶栏窗口在插件实例里）才点得动
+                    if (Settings.RollCallChannel == "sti")
+                    {
+                        if (!RollCallBridge.Ready && ++rcTries < 120) return true;
+                        if (++stiTries < 90) return true;   // 避开启动那一波上课提醒，约 13 秒
+                    }
+                    Capsule?.OpenRollCall(rcDemo);
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--drag-test", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--drag-test 程序内模拟拖动 24 步，日志里看位置有没有被拽回
+                var dtTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++dtTries < 80) return true;
+                    Capsule?.DragSelfTest();
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--mode-cycle", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--mode-cycle 走「批注 → 橡皮 → 笔」，日志里看三态有没有切对
+                var mcTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++mcTries < 80) return true;
+                    Capsule?.ModeCycleDebug();
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--eraser-panel", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--eraser-panel 进批注 + 开橡皮 + 弹橡皮面板
+                var erTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++erTries < 80) return true;
+                    Capsule?.EraserPanelDebug();
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--annotate", StringComparison.OrdinalIgnoreCase)))
             {
                 // 调试用：--annotate 直接进批注模式
                 Dispatcher.UIThread.Post(() => Capsule?.ToggleAnnotateDebug(), DispatcherPriority.Background);
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a =>
+                    a.Equals("--palm-test", StringComparison.OrdinalIgnoreCase) ||
+                    a.Equals("--palm-draw", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--palm-test 进批注、铺几条线、模拟手掌擦一下（本机没有触控屏也能验收算法）
+                // --palm-draw 只铺线不擦，用来对照「线到底画上去了没有」
+                var palmErase = Environment.GetCommandLineArgs().Any(a => a.Equals("--palm-test", StringComparison.OrdinalIgnoreCase));
+                var palmTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++palmTries < 80) return true;
+                    Capsule?.PalmSelfTest(palmErase);
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
             }
 
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase)))            {
@@ -182,12 +342,46 @@ public sealed class App : Application
                 // 主栏可能还没建好，等它起来再开，不然这条命令会被直接吞掉
                 var pageId = StartupPageId();
                 var tries = 0;
+                var waited = 0;
                 DispatcherTimer.Run(() =>
                 {
-                    if (Capsule is null && ++tries < 40) return true;
-                    if (Capsule is not null) Capsule.OpenSettings(pageId);
+                    // 开启动画期间主栏是隐藏的，这时候建设置窗会被随后的重排吃掉，
+                    // 等主栏真正常驻了再开
+                    if ((Capsule is null || !Capsule.IsVisible) && ++tries < 60) return true;
+                    // 插件在宿主起来后 ~2 秒内陆续挂载，挂载过程会重建设置窗导航（旧窗被关掉），
+                    // 所以放到插件全部就位之后再开，否则开着开着就自己没了
+                    waited += 150;
+                    if (waited < 4000) return true;
+                    if (Capsule is { IsVisible: true }) Capsule.OpenSettings(pageId);
                     return false;
                 }, TimeSpan.FromMilliseconds(150));
+            }
+
+            var installIdx = Array.FindIndex(Environment.GetCommandLineArgs(), a => a.Equals("--install", StringComparison.OrdinalIgnoreCase));
+            if (installIdx >= 0 && installIdx + 1 < Environment.GetCommandLineArgs().Length)
+            {
+                // 命令行装包：SmartTeachPen.exe --install D:\xx.stpspi（也认 .cipx）
+                var pkg = Environment.GetCommandLineArgs()[installIdx + 1];
+                Dispatcher.UIThread.Post(() =>
+                {
+                    try
+                    {
+                        if (pkg.EndsWith(".cipx", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var to = Plugins.InstallCiPackage(pkg);
+                            Log.Info($"命令行导入 CI 包：{to}");
+                        }
+                        else
+                        {
+                            var id = Plugins.InstallPackage(pkg);
+                            Log.Info($"命令行安装插件包：{id}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error("命令行安装插件包失败", ex);
+                    }
+                }, DispatcherPriority.Background);
             }
 
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--tray-menu", StringComparison.OrdinalIgnoreCase)))

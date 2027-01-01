@@ -36,7 +36,7 @@ public sealed class TrayFlyout : Window
     public TrayFlyout(IReadOnlyList<TrayMenuRow> rows, bool keepOpen = false)
     {
         _keepOpen = keepOpen;
-        WindowDecorations = WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         Topmost = true;
@@ -249,6 +249,7 @@ public sealed class TrayFlyout : Window
         return row;
     }
 }
+
 
 
 

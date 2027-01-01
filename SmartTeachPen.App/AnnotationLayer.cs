@@ -12,6 +12,9 @@ namespace SmartTeachPen.App;
 public sealed class AnnotationLayer : Window
 {
     private readonly InkSurface _ink;
+
+    /// <summary>画布本体（调试自检/外部查询用）。</summary>
+    public InkSurface Ink => _ink;
     private readonly ShapeLayer _shapes;
     private readonly RulerOverlay _ruler;
     private readonly Border _frame;
@@ -36,7 +39,7 @@ public sealed class AnnotationLayer : Window
     public AnnotationLayer(AppSettings cfg)
     {
         Title = "SmartTeachPen 批注";
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         WindowState = WindowState.Normal;
         Topmost = true;
         ShowInTaskbar = false;
@@ -227,8 +230,10 @@ public sealed class AnnotationLayer : Window
 
     public void Leave()
     {
+        // 只收起来、不销毁窗口：同一块画布、同一批笔迹下次直接用。
+        // 以前每次退出都 Close()，再进批注要重建一块全屏半透明大窗，切来切去就是卡顿的来源。
         _leaving = true;
-        Close();
+        Hide();
     }
 
     public void Undo() => _ink.Undo();
@@ -322,6 +327,7 @@ public sealed class AnnotationLayer : Window
         _frame.IsVisible = !on;
     }
 }
+
 
 
 

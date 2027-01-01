@@ -39,7 +39,7 @@ public sealed class IslandEditor : Window
         _cfg = cfg;
         Title = "编辑主界面 · SmartTeachPen";
         Icon = AppIcons.Window;
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         Width = 1180;
@@ -809,6 +809,7 @@ public sealed class IslandEditor : Window
         return CapsuleIcons.Toolbox(size, brush);
     }
 }
+
 
 
 

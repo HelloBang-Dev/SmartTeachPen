@@ -47,6 +47,21 @@ public interface IStpHost
 
     /// <summary>当前主题强调色，形如 #4C8DFF。</summary>
     string Accent { get; }
+
+    /// <summary>
+    /// 让用户挑一个文件（导入插件包用）。filters 形如 "stpspi" / "cipx"；取消时回调收到 null。
+    /// 回调在 UI 线程触发。
+    /// </summary>
+    void PickFile(string filter, string title, Action<string?> then);
+
+    /// <summary>
+    /// 导入一个 STP 原生插件包（.stpspi，本质是 zip）：解压到 data\plugins\插件Id、装完立刻加载。
+    /// 返回插件 id；包不合法会抛异常（消息可直接给用户看）。
+    /// </summary>
+    string InstallPluginPackage(string filePath);
+
+    /// <summary>导入一个 ClassIsland 插件包（.cipx）到 data\ciplugins，返回落盘路径。</summary>
+    string InstallCiPackage(string filePath);
 }
 
 /// <summary>所有 STP 原生插件都必须实现这一个。</summary>

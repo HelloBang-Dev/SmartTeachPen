@@ -48,14 +48,81 @@ public static class EdgeTts
     /// <summary>
     /// 合成并播放。rate 是设置页那根 -8~8 的滑块，换算成 Edge 的百分比语速。
     /// 失败会返回 false，调用方可以退回系统 SAPI，别让人点完一句不响。
+    /// 同样的句子第二次起直接走磁盘缓存，一毫秒就出声。
     /// </summary>
     public static async Task<bool> SpeakAsync(string text, string voiceLabel, int rate, CancellationToken token = default)
     {
-        var mp3 = await SynthesizeAsync(text, ResolveVoice(voiceLabel), rate, token);
-        if (mp3 is null || mp3.Length < 500) return false;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var voiceId = ResolveVoice(voiceLabel);
 
+        var cached = CachePath(text, voiceId, rate);
+        if (File.Exists(cached))
+        {
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(cached, token);
+                if (bytes.Length > 500 && Play(bytes)) return true;
+            }
+            catch { /* 缓存坏了就当没有 */ }
+        }
+
+        var mp3 = await SynthesizeAsync(text, voiceId, rate, token);
+        if (mp3 is null || mp3.Length < 500) return false;
+        SaveCache(cached, mp3);
+        return Play(mp3);
+    }
+
+    /// <summary>这句之前合成过就直接放本地 mp3，零网络零延迟。</summary>
+    public static bool TryPlayCached(string text, string voiceLabel, int rate)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var path = CachePath(text, ResolveVoice(voiceLabel), rate);
+        if (!File.Exists(path)) return false;
+        try
+        {
+            var bytes = File.ReadAllBytes(path);
+            return bytes.Length > 500 && Play(bytes);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// 边说边下：连上就开始收音频片，收到第一块立刻解码播放，不等整句合成完。
+    /// 首字延迟从「整句合成完」压到几百毫秒。失败返回 false，调用方回退 SpeakAsync。
+    /// </summary>
+    public static async Task<bool> SpeakStreamAsync(string text, string voiceLabel, int rate, CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var voiceId = ResolveVoice(voiceLabel);
+
+        try { _stream?.Stop(); } catch { }
+        _stream = null;
+
+        var bytes = await SynthesizeAsync(text, voiceId, rate, token, OnStreamChunk);
+        if (bytes is { Length: > 500 }) SaveCache(CachePath(text, voiceId, rate), bytes);
+
+        if (_stream is not null) return true;
+        // 一块音频都没收到（或者解码全失败）：走整句那条路
+        return bytes is { Length: > 500 } && Play(bytes);
+    }
+
+    /// <summary>把收到的每一块 mp3 交给流式播放器（首次调用时创建）。</summary>
+    private static Mp3StreamPlayer? _stream;
+
+    private static void OnStreamChunk(byte[] data, int offset, int count)
+    {
+        try
+        {
+            _stream ??= new Mp3StreamPlayer();
+            _stream.Feed(data, offset, count);
+        }
+        catch (Exception ex) { Log.Error("流式播放失败", ex); }
+    }
+
+    private static bool Play(byte[] mp3)
+    {
         var path = Path.Combine(Path.GetTempPath(), $"stp-edge-{Guid.NewGuid():N}.mp3");
-        await File.WriteAllBytesAsync(path, mp3, token);
+        File.WriteAllBytes(path, mp3);
 
         // mp3 得解码，用 NAudio 的 WaveOut 播；上一句还在念就先掐掉，别叠着念
         try
@@ -73,7 +140,7 @@ public static class EdgeTts
             _output = output;
             _reader = reader;
             output.Play();
-            Log.Info($"Edge 语音已播报：{text}（{mp3.Length / 1024} KB，{reader.TotalTime.TotalSeconds:0.0} 秒）");
+            Log.Info($"Edge 语音已播报（{mp3.Length / 1024} KB）");
             return true;
         }
         catch (Exception ex)
@@ -83,6 +150,119 @@ public static class EdgeTts
             return false;
         }
     }
+
+    private static string CacheDir() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "SmartTeachPen", "cache", "tts");
+
+    private static string CachePath(string text, string voiceId, int rate)
+    {
+        var raw = $"{voiceId}|{rate}|{text}";
+        var hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
+        return Path.Combine(CacheDir(), hash + ".mp3");
+    }
+
+    private static void SaveCache(string path, byte[] mp3)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path + ".tmp", mp3);
+            File.Move(path + ".tmp", path, true);
+        }
+        catch { }
+    }
+
+    /// <summary>把一句话提前合成进缓存，正式播的时候就不用等网络了。</summary>
+    public static async Task WarmAsync(IEnumerable<string> lines, string voiceLabel, int rate)
+    {
+        var voiceId = ResolveVoice(voiceLabel);
+        foreach (var line in lines.Where(l => !string.IsNullOrWhiteSpace(l)).Distinct().Take(24))
+        {
+            var path = CachePath(line, voiceId, rate);
+            if (File.Exists(path)) continue;
+            var mp3 = await SynthesizeAsync(line, voiceId, rate);
+            if (mp3 is null || mp3.Length < 500) continue;
+            SaveCache(path, mp3);
+        }
+        Log.Info("TTS 预热完成");
+    }
+
+    /// <summary>流式播放器：边收 mp3 帧边解码，送进缓冲队列，声音立刻出来。</summary>
+    private sealed class Mp3StreamPlayer
+    {
+        private NAudio.Wave.BufferedWaveProvider? _buffer;
+        private NAudio.Wave.WaveOutEvent? _out;
+        private NAudio.Wave.IMp3FrameDecompressor? _decomp;
+        private readonly MemoryStream _pending = new();
+        private byte[] _pcm = new byte[128 * 1024];
+
+        public void Feed(byte[] data, int offset, int count)
+        {
+            _pending.Write(data, offset, count);
+            var all = _pending.ToArray();
+            _pending.SetLength(0);
+
+            var pos = 0;
+            while (pos < all.Length)
+            {
+                NAudio.Wave.Mp3Frame? frame = null;
+                using (var ms = new MemoryStream(all, pos, all.Length - pos, false))
+                {
+                    try { frame = NAudio.Wave.Mp3Frame.LoadFromStream(ms); }
+                    catch { frame = null; }
+                    if (frame is null) break;
+
+                    _decomp ??= new NAudio.Wave.AcmMp3FrameDecompressor(
+                        new NAudio.Wave.Mp3WaveFormat(
+                            frame.SampleRate,
+                            frame.ChannelMode == NAudio.Wave.ChannelMode.Mono ? 1 : 2,
+                            frame.FrameLength,
+                            Math.Max(1, frame.BitRate * 1000 / 8)));
+                    _buffer ??= Start(_decomp.OutputFormat);
+
+                    var need = Math.Max(16384, frame.SampleCount * 4);
+                    if (_pcm.Length < need) _pcm = new byte[need];
+                    var n = _decomp.DecompressFrame(frame, _pcm, 0);
+                    if (n > 0) _buffer.AddSamples(_pcm, 0, n);
+
+                    pos += (int)ms.Position;
+                }
+            }
+
+            if (pos < all.Length) _pending.Write(all, pos, all.Length - pos);
+        }
+
+        private NAudio.Wave.BufferedWaveProvider Start(NAudio.Wave.WaveFormat format)
+        {
+            // 只换输出设备，别把刚建好的解码器清掉
+            try { _out?.Stop(); } catch { }
+            try { _out?.Dispose(); } catch { }
+            _out = null;
+            var buffer = new NAudio.Wave.BufferedWaveProvider(format)
+            {
+                DiscardOnBufferOverflow = true,
+                BufferDuration = TimeSpan.FromSeconds(30)
+            };
+            var output = new NAudio.Wave.WaveOutEvent();
+            output.Init(buffer);
+            output.Play();
+            _out = output;
+            Log.Info($"Edge 语音流式播放启动（{format.SampleRate} Hz）");
+            return buffer;
+        }
+
+        public void Stop()
+        {
+            try { _out?.Stop(); } catch { }
+            try { _out?.Dispose(); } catch { }
+            try { _decomp?.Dispose(); } catch { }
+            _out = null;
+            _decomp = null;
+            _buffer = null;
+        }
+    }
+
 
     private static NAudio.Wave.WaveOutEvent? _output;
     private static NAudio.Wave.Mp3FileReader? _reader;
@@ -95,9 +275,12 @@ public static class EdgeTts
         try { _reader?.Dispose(); } catch { }
         _output = null;
         _reader = null;
+        try { _stream?.Stop(); } catch { }
+        _stream = null;
     }
 
-    public static async Task<byte[]?> SynthesizeAsync(string text, string voiceId, int rate, CancellationToken token = default)
+    public static async Task<byte[]?> SynthesizeAsync(string text, string voiceId, int rate,
+        CancellationToken token = default, Action<byte[], int, int>? onChunk = null)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         try
@@ -153,7 +336,12 @@ public static class EdgeTts
                     var headerLen = result.Count >= 2 ? (buffer[0] << 8) | buffer[1] : 0;
                     var audioOffset = 2 + headerLen;
                     if (result.Count > audioOffset)
-                        audio.Write(buffer, audioOffset, result.Count - audioOffset);
+                    {
+                        var len = result.Count - audioOffset;
+                        audio.Write(buffer, audioOffset, len);
+                        // 边说边放：第一块音频到了就交给播放器，不等整句
+                        try { onChunk?.Invoke(buffer, audioOffset, len); } catch { }
+                    }
                 }
                 else
                 {

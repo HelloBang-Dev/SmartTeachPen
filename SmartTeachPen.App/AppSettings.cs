@@ -44,6 +44,8 @@ public sealed class AppSettings
     // ---- 课堂 ----
     public bool RollCallNoRepeat { get; set; } = true;
     public string RollCallListPath { get; set; } = "";
+    /// <summary>点名结果往哪展示：overlay = 浮窗大卡片；sti = 推到 SmartTeachIsland 顶栏那一条。</summary>
+    public string RollCallChannel { get; set; } = "overlay";
     public bool TtsEnabled { get; set; } = true;
     /// <summary>sapi：系统语音；edge：Edge 在线语音（需要网络）。</summary>
     public string TtsEngine { get; set; } = "edge";
@@ -105,6 +107,7 @@ public sealed class AppSettings
         if (string.IsNullOrWhiteSpace(PenColor) || !PenColor.StartsWith('#')) PenColor = "#FFFF3B30";
         if (RulerMode is not ("line" or "protractor")) RulerMode = "off";
         if (TtsEngine is not ("edge")) TtsEngine = "sapi";
+        if (RollCallChannel is not ("sti")) RollCallChannel = "overlay";
         TtsRate = Math.Clamp(TtsRate, -8, 8);
         WeatherRefreshMinutes = Math.Clamp(WeatherRefreshMinutes, 5, 720);
         if (string.IsNullOrWhiteSpace(WeatherCity)) WeatherCity = "铜仁";

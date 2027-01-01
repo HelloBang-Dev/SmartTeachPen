@@ -30,6 +30,8 @@ public sealed class SettingsWindow : Window
     };
     private readonly List<(string Section, string Id, string Title, string Glyph, Func<Control> Page)> _pages = new();
     private int _selected;
+    /// <summary>用户自己按 Esc/关闭按钮关窗：这条路上不记「被动关闭」栈。</summary>
+    private bool _settingsClosingByUser;
     private Grid? _rootGrid;
 
     private Palette P => StpTheme.Current;
@@ -40,11 +42,11 @@ public sealed class SettingsWindow : Window
 
         Title = "SmartTeachPen 设置";
         Icon = AppIcons.Window;
-        WindowDecorations = Avalonia.Controls.WindowDecorations.None;
+        SystemDecorations = SystemDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
-        // 设置页要比批注画布更高一层：画布是置顶窗，这里也置顶，再把画布请出置顶组
-        Topmost = true;
+        // 设置页不置顶：打开设置时主栏和画布整条退到后面，普通窗口足够压住它们
+        Topmost = false;
         Width = 980;
         Height = 660;
         CanResize = false;
@@ -69,11 +71,19 @@ public sealed class SettingsWindow : Window
         };
         KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape) Close();
+            if (e.Key == Key.Escape) { _settingsClosingByUser = true; Close(); }
         };
 
         StpTheme.Changed += Rebuild;
         Closed += (_, _) => StpTheme.Changed -= Rebuild;
+        // 设置页只能由用户按 Esc / 点关闭按钮关掉；其它来路（事件串台、插件误调）一律拦下，
+        // 否则会出现「刚打开两秒自己没了」这种鬼事
+        Closing += (_, e) =>
+        {
+            if (_settingsClosingByUser) return;
+            e.Cancel = true;
+            Log.Info("拦下一次意外关闭设置窗（不是用户点的关闭）");
+        };
     }
 
     private void BuildPages()
@@ -89,6 +99,7 @@ public sealed class SettingsWindow : Window
         _pages.Add(("主界面", "appearance", "外观", "\uE790", PageAppearance));
         _pages.Add(("主界面", "window", "窗口", "\uE737", PageWindow));
         _pages.Add(("主界面", "reminder", "提醒", "\uEA8F", PageReminder));
+        _pages.Add(("主界面", "rollcall", "点名", "\uE716", PageRollCall));
         _pages.Add(("主界面", "weather", "天气", "\uE706", PageWeather));
         _pages.Add(("更新", "update", "更新", "\uE895", PageUpdate));
         _pages.Add(("插件", "plug", "插件", "\uEA86", PagePlugins));
@@ -98,13 +109,29 @@ public sealed class SettingsWindow : Window
         // 插件自带的设置页必须插在「插件」页正下方，和它同属一个「插件」分组；
         // 之前追加到末尾会在导航里多出一个「插件」标题，看起来像两个插件组。
         var insertAt = _pages.FindIndex(p => p.Id == "plug") + 1;
-        foreach (var page in App.Plugins.SettingsPages)
-            _pages.Insert(insertAt++, ("插件", page.Id, page.Title, page.Glyph, page.CreateView));
+        // 每个插件一块自己的菜单：插件名当分组标题，下面才是它自己的设置页；
+        // 「插件」页只管装/停用/卸载，不承载别家的设置项
+        var pluginPages = App.Plugins.SettingsPagesByPlugin.ToList();
+        Log.Info($"设置页导航：基础 {_pages.Count} 项 · 插件页 {pluginPages.Count} 项（插件 {App.Plugins.Plugins.Count(p => p.Loaded)} 个已加载）");
+        foreach (var (plugin, page) in pluginPages)
+            _pages.Insert(insertAt++, (plugin, page.Id, page.Title, page.Glyph, page.CreateView));
     }
 
     private void Rebuild()
     {
         Build();
+    }
+
+    /// <summary>插件设置页变了（新装/停用插件）时重建导航，尽量停在原来那一页。</summary>
+    public void RefreshPages()
+    {
+        var keep = _selected >= 0 && _selected < _pages.Count ? _pages[_selected].Id : null;
+        var offset = _navScroll.Offset.Y;
+        BuildPages();
+        var index = keep is null ? -1 : _pages.FindIndex(p => string.Equals(p.Id, keep, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0) _selected = index;
+        Build();
+        _navScroll.Offset = new Vector(_navScroll.Offset.X, offset);
     }
 
     /// <summary>跳到指定页（插件自带页也走这个 id）。</summary>
@@ -159,7 +186,15 @@ public sealed class SettingsWindow : Window
             Child = Ui.Label($"v{App.Version}", 11, StpTheme.Brush(P.Accent))
         });
 
-        var close = new Ui.CapButton("\uE711", "关闭", Close, 0.9, P);
+        // 窗口刚显形时偶尔会收到一发"遗留"的鼠标释放事件，正好落在关闭按钮上，
+        // 结果设置页开两秒就自己没了。给关闭按钮装个 700ms 闸门，真实点击完全无感。
+        var openedAt = DateTime.UtcNow;
+        var close = new Ui.CapButton("\uE711", "关闭", () =>
+        {
+            if ((DateTime.UtcNow - openedAt).TotalMilliseconds < 3000) return;
+            _settingsClosingByUser = true;
+            Close();
+        }, 0.9, P);
         close.Width = 42;
         close.Height = 40;
         close.Margin = new Thickness(0, 0, 8, 0);
@@ -964,12 +999,41 @@ public sealed class SettingsWindow : Window
             Toggle(_cfg.PenSmooth, on => { _cfg.PenSmooth = on; _cfg.Save(); })));
 
         panel.Children.Add(Row("橡皮大小（面积擦半径）",
-            "8 – 120，圆形面积擦，擦掉整笔。",
+            "8 – 120，圆形面积擦，擦掉落在圆里的一段。",
             Slider(8, 120, _cfg.EraserRadius, v =>
             {
                 _cfg.EraserRadius = Math.Round(v);
                 _cfg.Save();
             })));
+
+        Group("面积手掌擦");
+        panel.Children.Add(Row("手掌擦",
+            "手掌压在屏上就擦掉手掌盖住的那一块，不用先切橡皮；单指触控照常画。",
+            Toggle(App.Palm.Enabled, on => { App.Palm.Enabled = on; App.Palm.Save(); })));
+
+        var palmBtn = new Button
+        {
+            Content = "描手掌",
+            Padding = new Thickness(14, 5, 14, 5),
+            FontSize = 12,
+            CornerRadius = new CornerRadius(6),
+            Background = StpTheme.Brush(Color.Parse("#FFFFFF")),
+            Foreground = StpTheme.Brush(P.Text),
+            BorderBrush = StpTheme.Brush(Color.Parse("#E3E3DF")),
+            BorderThickness = new Thickness(1)
+        };
+        palmBtn.Click += (_, _) => new PalmCalibWindow().ShowDialog(this).ContinueWith(_ => Build());
+
+        panel.Children.Add(Row("手掌面积",
+            App.Palm.CalibratedAt is { } t
+                ? $"{App.Palm.AreaCm2:0} cm²（{t} 描过），判定阈值 {PalmDetector.ThresholdMm(App.Palm):0} mm。"
+                : $"{App.Palm.AreaCm2:0} cm²（还没描过，按成人均值算），判定阈值 {PalmDetector.ThresholdMm(App.Palm):0} mm。",
+            palmBtn));
+
+        panel.Children.Add(Row("屏幕物理尺寸",
+            $"{(int)ScreenMm.WidthMm}×{(int)ScreenMm.HeightMm} mm，{App.PalmMmPerPx:0.0000} mm/px"
+            + (ScreenMm.FromEdid ? "（读自 EDID）" : "（EDID 读不到，按系统估算值算，手掌擦可能偏松或偏紧）"),
+            new Border { Width = 0, Height = 0 }));
 
         panel.Children.Add(Row("尺规吸附距离",
             "笔离直尺边多近就吸附成直线，默认 14。",
@@ -977,15 +1041,6 @@ public sealed class SettingsWindow : Window
             {
                 _cfg.RulerSnap = Math.Round(v);
                 _cfg.Save();
-            })));
-
-        panel.Children.Add(Row("当前尺规",
-            "也可以在批注模式下点主栏的「尺」按钮三态切换。",
-            Combo(new[] { "关闭", "直尺", "量角器" }, _cfg.RulerMode switch { "line" => 1, "protractor" => 2, _ => 0 }, i =>
-            {
-                _cfg.RulerMode = i switch { 1 => "line", 2 => "protractor", _ => "off" };
-                _cfg.Save();
-                App.Capsule?.ApplyRulerFromConfig();
             })));
 
         return panel;
@@ -1030,22 +1085,27 @@ public sealed class SettingsWindow : Window
 
         panel.Children.Add(list);
 
-        var pluginPages = App.Plugins.SettingsPages.ToList();
-        if (pluginPages.Count > 0)
-        {
-            Group("插件设置");
-            foreach (var page in pluginPages)
+        // 这一页只做「装 / 卸 / 看状态」的管理；插件自己的设置页在导航里各自那块插件菜单下面，
+        // 不在这里开，否则一个插件的东西会散落在「插件」页里
+        Group("插件包");
+        panel.Children.Add(Row("导入插件包（.stpspi）", "选一个插件安装包，导入后立即重载。",
+            TextButton("导入", () => App.PickFileAsync("stpspi", "选择插件安装包（.stpspi）", path =>
             {
-                var id = page.Id;
-                panel.Children.Add(Row(page.Title, "打开这个插件自带的设置页。", TextButton("打开", () =>
-                {
-                    var idx = _pages.FindIndex(p => p.Id == id);
-                    if (idx < 0) return;
-                    _selected = idx;
-                    Build();
-                })));
-            }
-        }
+                if (string.IsNullOrEmpty(path)) return;
+                var message = App.Plugins.InstallPackage(path);
+                Log.Info($"导入插件包：{message}");
+                App.Capsule?.ShowToast(message);
+                Build();
+            }))));
+
+        panel.Children.Add(Row("重新载入插件", "改完插件目录不用重启主程序，这里重载一遍。",
+            TextButton("重载", () =>
+            {
+                App.Plugins.LoadAll();
+                App.Capsule?.RefreshLayout();
+                Build();
+                App.Capsule?.ShowToast($"已重载：{App.Plugins.Plugins.Count(p => p.Loaded)} 个插件正常");
+            })));
 
         Group("插件目录");
         panel.Children.Add(Row("插件目录", AppPaths.Plugins, TextButton("打开", () =>
@@ -1430,15 +1490,35 @@ public sealed class SettingsWindow : Window
 
     private Control PageReminder()
     {
-        var panel = Page("提醒", "随机点名与语音播报，抽到谁就念谁。");
+        var panel = Page("提醒", "提醒由 SmartTeachIsland 顶栏看板弹出，页面版式与显示时长在插件的提醒页里改。");
+
+        Group("提醒");
+        panel.Children.Add(Row("提醒设置",
+            "上课、下课、眼保健操等提醒都在 STI 里；这里只做入口。",
+            TextButton("去设置", () => GoToPage("island"))));
+
+        return panel;
+    }
+
+    private Control PageRollCall()
+    {
+        var panel = Page("点名", "名单、抽取与语音播报，抽到谁就念谁。");
 
         Group("点名");
+        panel.Children.Add(Row("点名展示渠道",
+            "浮窗：屏幕中间弹大卡片；STI：推到顶栏那一条，不挡课件。",
+            Combo(new[] { "浮窗点名", "STI 顶栏看板" }, _cfg.RollCallChannel == "sti" ? 1 : 0, i =>
+            {
+                _cfg.RollCallChannel = i == 0 ? "overlay" : "sti";
+                _cfg.Save();
+            })));
+
         panel.Children.Add(Row("打开点名",
-            "名单、抽取、TTS 都在那个窗口里。",
+            "浮层一点就出，直接抽；再点一下抽下一个。",
             TextButton("打开", () => App.Capsule?.OpenRollCall())));
 
         panel.Children.Add(Row("名单文件",
-            string.IsNullOrWhiteSpace(_cfg.RollCallListPath) ? "还没导入，可在点名窗口里导入 txt / csv。" : _cfg.RollCallListPath,
+            string.IsNullOrWhiteSpace(_cfg.RollCallListPath) ? "还没导入，点右边选 txt / csv。" : _cfg.RollCallListPath,
             TextButton("选择", async () =>
             {
                 var files = await StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
@@ -2179,6 +2259,8 @@ public sealed class SettingsWindow : Window
         catch (Exception ex) { Log.Error("打开链接失败", ex); }
     }
 }
+
+
 
 
 
