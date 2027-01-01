@@ -41,6 +41,7 @@
     <AvaloniaResource Include="Assets\logo.png" />
     <AvaloniaResource Include="Assets\AppLogo.ico" />
     <AvaloniaResource Include="Assets\update_mascot.png" />
+    <AvaloniaResource Include="Assets\HoYoStickers\**\*.png" />
   </ItemGroup>
 
 </Project>
