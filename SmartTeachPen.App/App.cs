@@ -87,11 +87,19 @@ public sealed class App : Application
 
             // 预览版提示：这张弹窗没点过（或换了个版本号）就先弹，确认/关闭后记下来再重启进程。
             // 版式照 ClassIsland 的「欢迎使用 xx Preview」，无最小化/最大化，只有右上一个入口和「我已知晓」。
-            if (!string.Equals(Settings.BetaNoticeAccepted, VersionTag, StringComparison.Ordinal))
+            // --beta 是调试开关：强制弹一次，关掉后不写配置、不重启（截图用，绝不能污染用户配置）。
+            var forceBeta = Environment.GetCommandLineArgs().Any(a => a.Equals("--beta", StringComparison.OrdinalIgnoreCase));
+            if (forceBeta || !string.Equals(Settings.BetaNoticeAccepted, VersionTag, StringComparison.Ordinal))
             {
                 var beta = new BetaNoticeWindow();
                 beta.Closed += (_, _) =>
                 {
+                    if (forceBeta)
+                    {
+                        Log.Info("预览版提示调试：--beta 关闭，不写配置、不重启");
+                        ExitApp();
+                        return;
+                    }
                     Settings.BetaNoticeAccepted = VersionTag;
                     try { Settings.Save(); } catch { }
                     Log.Info($"预览版提示已确认（{VersionTag}），重启后正常启动");

@@ -55,7 +55,7 @@ public sealed class BetaNoticeWindow : Window
         var logo = new Image { Stretch = Stretch.UniformToFill };
         try
         {
-            logo.Source = new Bitmap(AssetLoader.Open(new Uri("avares://SmartTeachPen/Assets/HoYoStickers/白厄_再见.png")));
+            logo.Source = new Bitmap(AssetLoader.Open(new Uri("avares://SmartTeachPen/Assets/HoYoStickers/baie_bye.png")));
         }
         catch
         {
@@ -167,3 +167,4 @@ public sealed class BetaNoticeWindow : Window
         catch { }
     }
 }
+
