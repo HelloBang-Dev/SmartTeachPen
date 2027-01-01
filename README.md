@@ -10,28 +10,6 @@
 - 当前版本：1.1.0（Avalonia 重写线，阶段 1）
 - 许可：GPL-3.0
 
-## 目录约定
-
-```
-F:\SmartTeachPen\            ← 应用主体（就是本文件夹）
-├─ SmartTeachPen.slnx        VS2026 解决方案（直接双击打开）
-├─ SmartTeachPen.App\        主程序：悬浮主栏、批注层、托盘、设置、插件加载器
-├─ SmartTeachPen.Sdk\        插件契约（插件只许引用它，不许碰主程序内部类型）
-├─ preview\                  出图截图
-└─ _legacy_wpf\              旧 WPF 工程（只读参考）
-
-F:\SmartTeachIsland\         ← 插件各自一个独立文件夹 + 独立工程
-F:\CiTong\
-F:\SmartTeachTool\           阶段 5
-F:\SmartTeachPPT\            阶段 5
-F:\STIA\                     阶段 5
-F:\STW\                      阶段 5
-```
-
-插件不塞进主程序目录：每个插件是独立工程，通过 `ProjectReference` 引用
-`F:\SmartTeachPen\SmartTeachPen.Sdk\SmartTeachPen.Sdk.csproj`，编完自动部署到
-`%LOCALAPPDATA%\SmartTeachPen\data\plugins\<插件Id>\`。
-
 ## 怎么编
 
 ```powershell
