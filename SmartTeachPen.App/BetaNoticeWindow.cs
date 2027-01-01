@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -9,9 +10,9 @@ using Avalonia.Platform;
 namespace SmartTeachPen.App;
 
 /// <summary>
-/// 预览版提示：照 ClassIsland 的「欢迎使用 xx Preview」那张窗做。
-/// 用系统标题栏（左上写应用名、右上就一个关闭），并在 Opened 里把最小化/最大化按钮和对应系统菜单项都关掉；
-/// 界面只留一个「我已知晓」。关窗和点按钮都算确认，由 App 记版本号后重启进程。
+/// 预览版提示：按 ClassIsland「欢迎使用 xx Developer Preview」那张窗 1:1 排。
+/// 系统标题栏（左上应用名 + 图标、右上只有关闭），客户区 720×218：40 的圆形吉祥物头像 + 24 号标题、
+/// 两行说明、底部 32 高的浅灰条里靠右一颗 335×24 的蓝色「我已知晓」。
 /// </summary>
 public sealed class BetaNoticeWindow : Window
 {
@@ -39,7 +40,8 @@ public sealed class BetaNoticeWindow : Window
     {
         Title = "SmartTeachPen";
         SizeToContent = SizeToContent.Manual;
-        ClientSize = new Size(720, 250);
+        // 客户区 720×218 + 系统标题栏 32，和 CI 那张窗一样是 720×250
+        ClientSize = new Size(720, 218);
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = PageBg;
@@ -50,30 +52,38 @@ public sealed class BetaNoticeWindow : Window
         }
         catch { }
 
-        var logo = new Image
-        {
-            Width = 34,
-            Height = 34,
-            Stretch = Stretch.Uniform,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        var logo = new Image { Stretch = Stretch.UniformToFill };
         try
         {
-            logo.Source = new Bitmap(AssetLoader.Open(new Uri("avares://SmartTeachPen/Assets/logo.png")));
+            logo.Source = new Bitmap(AssetLoader.Open(new Uri("avares://SmartTeachPen/Assets/HoYoStickers/白厄_再见.png")));
         }
-        catch { }
+        catch
+        {
+            try { logo.Source = new Bitmap(AssetLoader.Open(new Uri("avares://SmartTeachPen/Assets/logo.png"))); }
+            catch { }
+        }
+
+        var avatar = new Border
+        {
+            Width = 40,
+            Height = 40,
+            CornerRadius = new CornerRadius(20),
+            ClipToBounds = true,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = logo
+        };
 
         var heading = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 12,
+            Spacing = 8,
             Children =
             {
-                logo,
+                avatar,
                 new TextBlock
                 {
                     Text = $"欢迎使用 {App.VersionTag}-普奇罗米·琳达",
-                    FontSize = 22,
+                    FontSize = 24,
                     FontWeight = FontWeight.SemiBold,
                     Foreground = Ink,
                     VerticalAlignment = VerticalAlignment.Center
@@ -87,34 +97,37 @@ public sealed class BetaNoticeWindow : Window
             FontSize = 13.5,
             Foreground = Ink,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 24,
+            LineHeight = 25,
             Margin = new Thickness(0, 16, 0, 0)
         };
 
         var content = new StackPanel
         {
-            Margin = new Thickness(24, 14, 24, 0),
+            Margin = new Thickness(24, 26, 24, 0),
             Children = { heading, body }
         };
 
         var ok = new Button
         {
-            Content = new TextBlock { Text = "我已知晓", FontSize = 15, Foreground = Brushes.White },
+            Content = new TextBlock { Text = "我已知晓", FontSize = 14, Foreground = Brushes.White },
             Background = Accent,
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(4),
-            Height = 34,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Width = 335,
+            Height = 24,
+            HorizontalAlignment = HorizontalAlignment.Right,
             HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 22, 0),
+            Cursor = new Cursor(StandardCursorType.Hand)
         };
         ok.Click += (_, _) => Close();
 
         var footer = new Border
         {
             Background = BarBg,
-            Padding = new Thickness(24, 10, 24, 10),
-            Child = ok
+            Height = 32,
+            Child = new Grid { Children = { ok } }
         };
 
         var root = new Grid
