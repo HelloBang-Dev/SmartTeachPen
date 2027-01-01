@@ -68,6 +68,9 @@ public sealed class PluginService
 
         public void Speak(string text) => Tts.Speak(text);
 
+        public void Speak(string text, string engine, string voice, double rate) =>
+            Tts.Speak(text, (int)Math.Round(rate), voice ?? "", engine ?? "");
+
         public void SetTheme(string variant)
         {
             App.Settings.Dark = string.Equals(variant, "dark", StringComparison.OrdinalIgnoreCase);

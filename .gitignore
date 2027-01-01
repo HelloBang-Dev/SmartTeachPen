@@ -15,3 +15,6 @@ tools/
 ## 运行期
 *.log
 *.tmp
+
+*.bak
+_tools/

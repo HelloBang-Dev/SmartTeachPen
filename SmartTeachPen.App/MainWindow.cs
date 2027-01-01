@@ -208,6 +208,27 @@ public sealed class MainWindow : Window
         };
         if (!_presenting) stack.Children.Add(new Border { Height = S(2), Background = Brushes.Transparent });
 
+        // 天气：不走组件、就是胶囊最顶端那一行，实时显示城市气温，点一下看简报
+        if (!_presenting && _cfg.WeatherEnabled && !_annotating)
+        {
+            var w = WeatherService.Latest;
+            var text = w is null ? _cfg.WeatherCity : $"{w.Temp:0}° {w.Text}";
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = S(4), HorizontalAlignment = HorizontalAlignment.Center };
+            row.Children.Add(Ui.Glyph("\uE753", 14 * _cfg.Scale, StpTheme.Brush(P.TextMuted)));
+            row.Children.Add(Ui.Label(text, 11.5 * _cfg.Scale, StpTheme.Brush(P.TextMuted)));
+            var weatherBar = new Border
+            {
+                CornerRadius = new CornerRadius(S(10)),
+                Padding = new Thickness(S(8), S(4), S(8), S(4)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Background = Brushes.Transparent,
+                Child = row
+            };
+            weatherBar.Cursor = new Cursor(StandardCursorType.Hand);
+            weatherBar.PointerPressed += (_, e) => { e.Handled = true; ShowWeatherBrief(); };
+            stack.Children.Add(weatherBar);
+        }
+
         // 主栏组件：顺序与显隐由「编辑主界面」（组件库 + 组件 + 预览）决定
         foreach (var id in CapsuleCatalog.Order(_cfg))
         {
@@ -239,14 +260,13 @@ public sealed class MainWindow : Window
         {
             foreach (var item in App.Plugins.CapsuleItems)
             {
+                // 插件的入口（拦截 / 扩展市场 / 作业看板 …）默认不上主栏，要自己在编辑界面里加
+                if (!CapsuleCatalog.ExplicitlyAdded(_cfg, item.Id)) continue;
                 var captured = item;
                 stack.Children.Add(new Ui.CapButton(captured.Glyph, captured.Tip, captured.OnInvoke, _cfg.Scale, P));
             }
         }
 
-        // 触屏也能开菜单：多一颗显式的「更多」，不依赖右键/长按
-        var more = new Ui.CapButton("\uE712", "更多", ShowCapsuleMenu, _cfg.Scale, P);
-        stack.Children.Add(more);
 
         // 收尾那颗品牌圆牌：竖条时它不是排在胶囊里，而是盖在胶囊底边上（盖子），
         // 圆牌收在胶囊下半圆里：不透明的地方被胶囊自己的圆角包住，底下没有方角边框露出来
@@ -484,7 +504,8 @@ public sealed class MainWindow : Window
         switch (def.Id)
         {
             case CapsuleCatalog.Select:
-                return new Ui.CapButton(def.Glyph, def.Tip, ToggleExpand, _cfg.Scale, P);
+                // 选择 = 鼠标模式：退出批注、关掉穿透，把鼠标还给系统
+                return new Ui.CapButton(def.Glyph, def.Tip, SelectMode, _cfg.Scale, P, accentWhenActive: true);
 
             case CapsuleCatalog.Annotate:
             {
@@ -524,6 +545,17 @@ public sealed class MainWindow : Window
     /// <summary>橡皮图标：设计稿里那块斜着的橡皮，用字形 E75C（就是同一块橡皮）。</summary>
     private Control EraserIcon() =>
         Ui.Glyph("\uE75C", 19 * _cfg.Scale, StpTheme.Brush(_eraser ? P.Accent : P.Text));
+
+    /// <summary>选择 = 鼠标模式：退出批注、关掉穿透，鼠标交回系统。</summary>
+    private void SelectMode()
+    {
+        if (_annotating) ToggleAnnotate();
+        if (_clickThrough) ToggleClickThrough();
+        _eraser = false;
+        Build();
+        KeepOnTop();
+        ShowToast("鼠标模式：可以正常点选了");
+    }
 
     /// <summary>点橡皮：没在批注就先开批注并把橡皮打开，已经在批注就纯切橡皮。</summary>
     private void TapEraser()
@@ -909,7 +941,7 @@ public sealed class MainWindow : Window
             _tools.Close();
             _tools = null;
         }
-        _drawKit = new DrawKitWindow(_layer, _cfg, Snip, Freeze, ToggleClickThrough);
+        _drawKit = new DrawKitWindow(_layer, _cfg, Snip, Freeze, ToggleClickThrough, ToggleExpand);
         _drawKit.Closed += (_, _) =>
         {
             _drawKit = null;
@@ -1099,13 +1131,20 @@ public sealed class MainWindow : Window
         try
         {
             var exe = AppPaths.AppExe;
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true });
+            Program.ReleaseSingle();
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
+            {
+                UseShellExecute = true,
+                Arguments = "--restart"
+            });
         }
         catch (Exception ex) { Log.Error("重启失败", ex); }
         App.Settings.Save();
         Environment.Exit(0);
     }
 }
+
+
 
 
 

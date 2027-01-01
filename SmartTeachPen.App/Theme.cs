@@ -40,7 +40,7 @@ public static class StpTheme
     public static Palette Build(bool dark, string accentHex)
     {
         var accent = Parse(accentHex, Color.Parse("#4C8DFF"));
-        // 品牌青：直接取自 Assets/logo.png 的板身主色，超链接统一用它
+        // 品牌青,超链接统一用
         var brandLink = Color.Parse("#21CCE9");
         var surface = dark ? Color.Parse("#F21B1B1F") : Color.Parse("#F7FFFFFF");
         var link = EnsureContrast(brandLink, surface, 4.6);

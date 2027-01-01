@@ -17,6 +17,7 @@ public sealed class App : Application
     private static EventWaitHandle? _activate;
     private static Thread? _activateThread;
     private static DispatcherTimer? _weatherTimer;
+    private static SplashWindow? _splash;
     private static OobeWindow? _oobe;
     private static FluentAvalonia.Styling.FluentAvaloniaTheme? _fluent;
 
@@ -42,20 +43,7 @@ public sealed class App : Application
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            _mutex = new Mutex(true, @"Local\SmartTeachPen.Avalonia", out var isFirst);
-            if (!isFirst)
-            {
-                // 已经有实例在跑：叫它把设置窗拉到前面，自己退出
-                try
-                {
-                    using var ev = EventWaitHandle.OpenExisting(@"Local\SmartTeachPen.Avalonia.Activate");
-                    ev.Set();
-                }
-                catch { /* 第一个实例还没来得及建事件，直接退 */ }
-                desktop.Shutdown();
-                return;
-            }
-
+            // 单实例由 Program.Main 的互斥量把关（第二个进程根本起不来），这里只建「叫到前面」的事件
             _activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SmartTeachPen.Avalonia.Activate");
             _activateThread = new Thread(() =>
             {
@@ -100,6 +88,26 @@ public sealed class App : Application
             Capsule = new MainWindow(Settings);
             desktop.MainWindow = Capsule;
 
+            // 开启动画：半透明遮罩先盖住，主栏起来后把它关掉
+            try
+            {
+                _splash = new SplashWindow(typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.1.0");
+                _splash.Show();
+                if (Environment.GetCommandLineArgs().Any(a => a.Equals("--splash", StringComparison.OrdinalIgnoreCase)))
+                {
+                    // 调试用：--splash 让开启动画保持显示，不自动关闭
+                    Log.Info("开启动画调试：--splash 保持显示");
+                }
+                else
+                DispatcherTimer.RunOnce(() =>
+                {
+                    _splash?.Close();
+                    _splash = null;
+                    Capsule?.Activate();
+                }, TimeSpan.FromMilliseconds(3500));
+            }
+            catch (Exception ex) { Log.Error("开启动画失败", ex); }
+
             Tray = new TrayHost(Capsule);
 
             // 「开机时自动检查更新」：启动 6 秒后静默查一次，结果和时间写回配置（更新页就看这份）
@@ -123,8 +131,7 @@ public sealed class App : Application
                 Dispatcher.UIThread.Post(() => Capsule?.ToggleAnnotateDebug(), DispatcherPriority.Background);
             }
 
-            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase)))
-            {
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase)))            {
                 // 调试用：--settings 打开设置窗，--page 组件 / 时钟 … 直接跳到某一页
                 // 主栏可能还没建好，等它起来再开，不然这条命令会被直接吞掉
                 var pageId = StartupPageId();
@@ -133,6 +140,19 @@ public sealed class App : Application
                 {
                     if (Capsule is null && ++tries < 40) return true;
                     if (Capsule is not null) Capsule.OpenSettings(pageId);
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--tray-menu", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--tray-menu 直接把托盘的自绘菜单弹出来
+                var n = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if (Capsule is null && ++n < 40) return true;
+                    Log.Info($"托盘菜单调试：Capsule={(Capsule is null ? "null" : "ok")} Tray={(Tray is null ? "null" : "ok")}");
+                    Tray?.ShowMenu(keepOpen: true);
                     return false;
                 }, TimeSpan.FromMilliseconds(150));
             }
@@ -244,6 +264,7 @@ public sealed class App : Application
                 _mutex.Dispose();
                 _mutex = null;
             }
+            Program.ReleaseSingle();
             _activate?.Dispose();
             _activate = null;
         }
@@ -254,6 +275,7 @@ public sealed class App : Application
             if (!string.IsNullOrEmpty(exe))
             {
                 var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
+                psi.ArgumentList.Add("--restart");
                 var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
                 for (var i = 0; i < args.Length; i++)
                 {
@@ -293,6 +315,9 @@ public sealed class App : Application
         NativeMenuTheme.Apply(Settings.Dark);
     }
 }
+
+
+
 
 
 

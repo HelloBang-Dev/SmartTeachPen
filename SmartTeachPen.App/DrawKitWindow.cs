@@ -48,7 +48,7 @@ public sealed class DrawKitWindow : Window
     };
 
     public DrawKitWindow(AnnotationLayer layer, AppSettings cfg,
-        Action? snip = null, Action? freeze = null, Action? through = null)
+        Action? snip = null, Action? freeze = null, Action? through = null, Action? toggleBar = null)
     {
         _layer = layer;
         _cfg = cfg;
@@ -95,6 +95,7 @@ public sealed class DrawKitWindow : Window
         if (snip is not null) tools.Children.Add(SmallButton("截图", snip));
         if (freeze is not null) tools.Children.Add(SmallButton("定格", freeze));
         if (through is not null) tools.Children.Add(SmallButton("穿透", through));
+        if (toggleBar is not null) tools.Children.Add(SmallButton("收纳栏", toggleBar));
         if (tools.Children.Count > 0) root.Children.Add(tools);
 
         root.Children.Add(_hint);
@@ -419,6 +420,7 @@ public sealed class DrawKitWindow : Window
         }, DispatcherPriority.Loaded);
     }
 }
+
 
 
 

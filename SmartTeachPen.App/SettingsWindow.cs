@@ -107,6 +107,15 @@ public sealed class SettingsWindow : Window
         Build();
     }
 
+    /// <summary>跳到指定页（插件自带页也走这个 id）。</summary>
+    public void GoToPage(string id)
+    {
+        var index = _pages.FindIndex(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) return;
+        _selected = index;
+        Build();
+    }
+
     private void Build()
     {
         // 重建时 _nav / _body 还挂在上一轮的外壳上，先摘下来，否则 Avalonia 会报
@@ -408,108 +417,11 @@ public sealed class SettingsWindow : Window
             return panel;
         }
 
+        // STI 顶栏的组件清单、顺序、字号与预览都在插件自己的「编辑 STI 界面」页里，这里只留一个入口
         panel.Children.Add(Ui.Label("顶栏看板 · SmartTeachIsland", 12, StpTheme.Brush(P.TextMuted)));
-
-        var cfg = IslandBridge.Load();
-        var order = IslandBridge.Order(cfg);
-        var scale = Math.Clamp(IslandBridge.Number(cfg, "FontScale", 1.0), 0.8, 1.8);
-        var shown = order.Where(id => IslandBridge.Bool(cfg, ShowKey(id), true)).ToArray();
-
-        panel.Children.Add(Ui.Label("顶栏预览", 12, StpTheme.Brush(P.TextMuted)));
-
-        // 预览：跟真看板同一套排版（深色玻璃条 + 竖分隔线），只是数据是示例值
-        var strip = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 14 * scale,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        for (var i = 0; i < shown.Length; i++)
-        {
-            if (i > 0) strip.Children.Add(PreviewDivider(22 * scale));
-            strip.Children.Add(PreviewBlock(shown[i], scale));
-        }
-        if (shown.Length == 0)
-            strip.Children.Add(Ui.Label("三块都关掉了，顶栏会是空的。", 12, StpTheme.Brush(Color.Parse("#99FFFFFF"))));
-
-        var grip = new Border
-        {
-            Width = 14,
-            Height = 40,
-            CornerRadius = new CornerRadius(7),
-            VerticalAlignment = VerticalAlignment.Center,
-            Background = StpTheme.Brush(Color.Parse("#26FFFFFF")),
-            Child = Ui.Glyph("\uE700", 10, StpTheme.Brush(Color.Parse("#88FFFFFF")))
-        };
-        ToolTip.SetTip(grip, "看板只有一行，位置在「窗口」页调");
-
-        var stripRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { grip, strip }
-        };
-
-        panel.Children.Add(new Border
-        {
-            CornerRadius = new CornerRadius(14),
-            Background = StpTheme.Brush(Color.Parse("#EE121216")),
-            Padding = new Thickness(14, 9),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Child = stripRow
-        });
-
-        panel.Children.Add(Ui.Label("组件清单", 12, StpTheme.Brush(P.TextMuted)));
-
-        for (var i = 0; i < order.Length; i++)
-        {
-            var id = order[i];
-            var key = ShowKey(id);
-            var up = i > 0;
-            var down = i < order.Length - 1;
-
-            var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            right.Children.Add(SmallButton("\uE70E", "上移", up, () => MoveComponent(id, -1)));
-            right.Children.Add(SmallButton("\uE70D", "下移", down, () => MoveComponent(id, +1)));
-            right.Children.Add(Toggle(IslandBridge.Bool(cfg, key, true), on =>
-            {
-                IslandBridge.Set(key, JsonValue.Create(on));
-                Build();
-            }));
-
-            panel.Children.Add(ComponentRow(id, right));
-        }
-
-        // ---- 组件库：CI 那种「已添加/添加」的小卡片 ----
-        panel.Children.Add(Ui.Label("组件库", 12, StpTheme.Brush(P.TextMuted)));
-        panel.Children.Add(Ui.Label("内置· SmartTeachIsland", 11.5, StpTheme.Brush(P.TextMuted)));
-
-        var tiles = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*") };
-        for (var i = 0; i < order.Length; i++)
-        {
-            var id = order[i];
-            var on = IslandBridge.Bool(cfg, ShowKey(id), true);
-            var tile = LibraryTile(id, on);
-            tiles.Children.Add(tile);
-            Grid.SetColumn(tile, i);
-        }
-        panel.Children.Add(tiles);
-
-        Group("看板");
-        panel.Children.Add(Row("整体字号", "0.8 – 1.8 倍，看板整体缩放。",
-            Slider(0.8, 1.8, scale, v =>
-                IslandBridge.Set("FontScale", JsonValue.Create(Math.Round(v, 2))))));
-
-        panel.Children.Add(Row("看板数据来源",
-            "天气读主程序的 weather.json；课表读插件自己那份 island.json。",
-            TextButton("打开目录", () =>
-            {
-                var path = IslandBridge.ConfigPath;
-                if (path is null) return;
-                var dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir)) OpenFolder(dir);
-            })));
+        panel.Children.Add(Row("编辑 STI 界面",
+            "组件清单、顺序、字号与顶栏预览都挪到 SmartTeachIsland 插件里了，点右边进插件专属页。",
+            TextButton("打开 STI 界面", () => GoToPage("sti.ui"))));
 
         return panel;
     }

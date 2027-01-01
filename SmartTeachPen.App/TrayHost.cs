@@ -1,22 +1,20 @@
 using System;
-using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Media;
-using Avalonia.Media.Imaging;
 
 namespace SmartTeachPen.App;
 
 /// <summary>
-/// 托盘右键菜单，版式对齐 ClassIsland：品牌名打头，图标 + 文字，分隔线分组。
-/// 入口只做跳转：帮助 / 显示界面 / STI 三项 / 两个编辑界面 / 应用设置 / 重启 / 关闭。
+/// 托盘：图标常驻，左键和右键都弹自己画的菜单。
+/// 不再挂系统原生菜单——原生菜单的小图标会被系统缩糊、行距也不受控，
+/// 两套菜单同时挂还会一次点击叠出两个。
 /// </summary>
 public sealed class TrayHost
 {
-    private readonly TrayIcon _icon;
-    private readonly NativeMenuItem _showItem;
+    /// <summary>STI 设置页 id（SmartTeachIsland 插件注册的页）。</summary>
+    private const string StiPage = "island";
 
-    private const string GlyphBrand = "\uE8F1";
+    // 图标的字形（Segoe Fluent Icons / Segoe MDL2 Assets）
     private const string GlyphHelp = "\uE897";
     private const string GlyphView = "\uE8A7";
     private const string GlyphList = "\uE8FD";
@@ -28,133 +26,74 @@ public sealed class TrayHost
     private const string GlyphRestart = "\uE777";
     private const string GlyphClose = "\uE711";
 
-    /// <summary>STI 设置页 id（SmartTeachIsland 插件注册的页）。</summary>
-    private const string StiPage = "island";
+    private readonly MainWindow _window;
+    private readonly TrayIcon _icon;
+    private TrayFlyout? _flyout;
+    private bool _shown = true;
 
     public TrayHost(MainWindow window)
     {
-        var menu = new NativeMenu();
-
-        // 品牌行
-        var brand = Item("SmartTeachPen", GlyphBrand);
-        brand.Click += (_, _) =>
-        {
-            window.Show();
-            window.Activate();
-            _showItem.IsChecked = true;
-        };
-        menu.Items.Add(brand);
-
-        var help = Item("帮助 ...", GlyphHelp);
-        help.Click += (_, _) => OpenDoc("https://github.com/HelloBang-Dev/SmartTeachPen#readme");
-        menu.Items.Add(help);
-
-        menu.Items.Add(new NativeMenuItemSeparator());
-
-        // 显示界面
-        _showItem = new NativeMenuItem("显示界面")
-        {
-            ToggleType = MenuItemToggleType.CheckBox,
-            IsChecked = true,
-            Icon = Glyph(GlyphView)
-        };
-        _showItem.Click += (_, _) =>
-        {
-            if (window.IsVisible)
-            {
-                window.Hide();
-                _showItem.IsChecked = false;
-            }
-            else
-            {
-                window.Show();
-                window.Activate();
-                _showItem.IsChecked = true;
-            }
-        };
-        menu.Items.Add(_showItem);
-
-        menu.Items.Add(new NativeMenuItemSeparator());
-
-        // STI：档案 / 换课 / 临时课表
-        var roster = Item("编辑档案（STI）...", GlyphList);
-        roster.Click += (_, _) => window.OpenSettings(StiPage);
-        menu.Items.Add(roster);
-
-        var swap = Item("换课（STI）...", GlyphSwap);
-        swap.Click += (_, _) => window.OpenSettings(StiPage);
-        menu.Items.Add(swap);
-
-        var temp = Item("临时课表（STI）...", GlyphTemp);
-        temp.Click += (_, _) => window.OpenSettings(StiPage);
-        menu.Items.Add(temp);
-
-        menu.Items.Add(new NativeMenuItemSeparator());
-
-        // 两个编辑界面
-        var editStp = Item("编辑 STP 界面 ...", GlyphLayout);
-        editStp.Click += (_, _) =>
-        {
-            window.Show();
-            window.Activate();
-            _showItem.IsChecked = true;
-            window.OpenSettings("components");
-        };
-        menu.Items.Add(editStp);
-
-        var editSti = Item("编辑 STI 界面 ...", GlyphPlugin);
-        editSti.Click += (_, _) => window.OpenSettings(StiPage);
-        menu.Items.Add(editSti);
-
-        menu.Items.Add(new NativeMenuItemSeparator());
-
-        var settings = Item("应用设置 ...", GlyphSetting);
-        settings.Click += (_, _) => window.OpenSettings();
-        menu.Items.Add(settings);
-
-        menu.Items.Add(new NativeMenuItemSeparator());
-
-        var restart = Item("重启", GlyphRestart);
-        restart.Click += (_, _) => window.RestartApp();
-        menu.Items.Add(restart);
-
-        var close = Item("关闭", GlyphClose);
-        close.Click += (_, _) => App.ExitApp();
-        menu.Items.Add(close);
-
+        _window = window;
         _icon = new TrayIcon
         {
             Icon = AppIcons.Window,
             ToolTipText = $"SmartTeachPen {App.Version}",
-            Menu = menu,
             IsVisible = true
         };
-        _icon.Clicked += (_, _) =>
-        {
-            window.Show();
-            window.Activate();
-            _showItem.IsChecked = true;
-        };
+
+        // 左键走自绘菜单；不设 TrayIcon.Menu，右键就不会再弹系统菜单
+        _icon.Clicked += (_, _) => ShowMenu();
 
         TrayIcon.SetIcons(Application.Current!, new TrayIcons { _icon });
     }
 
-    private static NativeMenuItem Item(string header, string glyph) => new(header) { Icon = Glyph(glyph) };
-
-    /// <summary>把 Fluent 图标字符画成菜单小图标（16 号，暗色菜单用白）。</summary>
-    private static Bitmap Glyph(string ch)
+    /// <summary>把自绘菜单弹出来（贴屏幕右下角、压在主栏左侧）。</summary>
+    public void ShowMenu(bool keepOpen = false)
     {
-        var size = 16;
-        var dpi = 96 * (Avalonia.Application.Current?.ApplicationLifetime is null ? 1 : 1);
-        var bmp = new RenderTargetBitmap(new PixelSize(size, size), new Vector(dpi, dpi));
-        using (var ctx = bmp.CreateDrawingContext())
-        {
-            var text = new FormattedText(ch, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                new Typeface("Segoe Fluent Icons,Segoe MDL2 Assets"), 13, Brushes.White);
-            ctx.DrawText(text, new Point((size - text.Width) / 2, (size - text.Height) / 2));
-        }
-        return bmp;
+        _flyout?.Close();
+        _flyout = new TrayFlyout(Rows(_window), keepOpen);
+        _flyout.Closed += (_, _) => _flyout = null;
+        _flyout.ShowNearCursor();
     }
+
+    private void ToggleWindow()
+    {
+        if (_window.IsVisible)
+        {
+            _window.Hide();
+            _shown = false;
+        }
+        else
+        {
+            _window.Show();
+            _window.Activate();
+            _shown = true;
+        }
+    }
+
+    private void OpenStpUi()
+    {
+        _window.Show();
+        _window.Activate();
+        _shown = true;
+        _window.OpenSettings("components");
+    }
+
+    /// <summary>自绘菜单的行：品牌 → 帮助 → 显示界面 → STI 三项 → 两个编辑界面 → 应用设置 → 重启 → 关闭。</summary>
+    private System.Collections.Generic.List<TrayMenuRow> Rows(MainWindow window) => new()
+    {
+        new(GlyphHelp, "帮助", () =>
+            OpenDoc("https://github.com/HelloBang-Dev/SmartTeachPen#readme")),
+        new(GlyphView, "显示界面", ToggleWindow, Check: true, IsChecked: () => _shown, GapBefore: true),
+        new(GlyphList, "编辑档案（STI）", () => window.OpenSettings(StiPage), GapBefore: true),
+        new(GlyphSwap, "换课（STI）", () => window.OpenSettings(StiPage)),
+        new(GlyphTemp, "临时课表（STI）", () => window.OpenSettings(StiPage)),
+        new(GlyphLayout, "编辑 STP 界面", OpenStpUi, GapBefore: true),
+        new(GlyphPlugin, "编辑 STI 界面", () => window.OpenSettings(StiPage)),
+        new(GlyphSetting, "应用设置", () => window.OpenSettings(), GapBefore: true),
+        new(GlyphRestart, "重启", window.RestartApp, GapBefore: true),
+        new(GlyphClose, "关闭", App.ExitApp)
+    };
 
     private static void OpenDoc(string url)
     {
@@ -168,3 +107,4 @@ public sealed class TrayHost
         }
     }
 }
+

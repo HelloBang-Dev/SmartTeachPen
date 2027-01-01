@@ -19,11 +19,13 @@ public static class Tts
         catch { return "sapi"; }
     }
 
-    public static void Speak(string text, int rate = 0, string voice = "")
+    public static void Speak(string text, int rate = 0, string voice = "", string engine = "")
     {
         if (string.IsNullOrWhiteSpace(text)) return;
 
-        if (Engine() == "edge")
+        var eng = string.IsNullOrWhiteSpace(engine) ? Engine() : (engine == "edge" ? "edge" : "sapi");
+
+        if (eng == "edge")
         {
             Task.Run(async () =>
             {

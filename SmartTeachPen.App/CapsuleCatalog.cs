@@ -26,12 +26,12 @@ public static class CapsuleCatalog
     public const string StiPage = "island";
 
     /// <summary>默认不上主栏的组件：得进编辑模式自己加。</summary>
-    public static readonly string[] DefaultHidden = { StiRoster, StiSwap, StiTemp, StiUi };
+    public static readonly string[] DefaultHidden = { StiRoster, StiSwap, StiTemp, StiUi, Weather };
 
     /// <summary>组件库里的全部组件，顺序即默认顺序（跟设计稿一致：选择 / 批注 / 橡皮 / 点名 / 工具 / 天气简报）。</summary>
     public static readonly CapsuleDef[] All =
     {
-        new(Select, "选择", "\uE8B0", "拖动主栏 · 点一下展开/收起收纳栏"),
+        new(Select, "选择", "\uE7C9", "选择（鼠标模式）· 拖动主栏"),
         new(Annotate, "批注", "\uE70F", "批注"),
         new(Eraser, "橡皮", "\uE75C", "橡皮（面积擦）"),
         new(RollCall, "点名", "\uE77B", "随机点名"),
@@ -61,6 +61,9 @@ public static class CapsuleCatalog
             if (!list.Contains(def.Id) && !DefaultHidden.Contains(def.Id)) list.Add(def.Id);
         return list;
     }
+
+    /// <summary>插件胶囊也要用户自己加进来才显示：默认不进主栏。</summary>
+    public static bool ExplicitlyAdded(AppSettings cfg, string id) => (cfg.CapsuleOrder ?? new List<string>()).Contains(id);
 
     public static bool Shown(AppSettings cfg, string id)
     {
@@ -94,3 +97,4 @@ public static class CapsuleCatalog
         _ => "标准"
     };
 }
+

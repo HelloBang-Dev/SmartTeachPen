@@ -25,6 +25,7 @@ public static class Ui
 
     private static string ShortTip(string tip)
     {
+        if (tip.Contains("选择")) return "选择";
         if (tip.Contains("拖动")) return "移动";
         if (tip.Contains("点名")) return "点名";
         if (tip.Contains("天气")) return "天气";
@@ -155,7 +156,14 @@ public static class Ui
             }
 
             PointerEntered += (_, _) => { if (!_active) Background = StpTheme.Brush(palette.SurfaceHover); };
-            PointerExited += (_, _) => { if (!_active) Background = Brushes.Transparent; if (_pressed) _pressed = false; };
+            // 手指/鼠标按下后稍微挪出按钮是很常见的，这里不能清掉按下标记，
+            // 否则松手就不触发点击（触屏上表现为「点半天没反应」）
+            PointerExited += (_, _) => { if (!_active) Background = Brushes.Transparent; };
+            PointerCaptureLost += (_, _) =>
+            {
+                _pressed = false;
+                if (!_active) Background = Brushes.Transparent;
+            };
             PointerPressed += (_, e) =>
             {
                 _pressed = IsPress(e, this);
@@ -192,4 +200,5 @@ public static class Ui
         }
     }
 }
+
 

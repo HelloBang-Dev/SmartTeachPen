@@ -39,6 +39,9 @@ public interface IStpHost
     /// <summary>用主程序的 TTS 念一句话。</summary>
     void Speak(string text);
 
+    /// <summary>带引擎与说话人的 TTS：engine 取 "edge"（在线神经语音）或 "sapi"（系统语音），rate 为语速 -10…10。</summary>
+    void Speak(string text, string engine, string voice, double rate);
+
     /// <summary>请求主程序切主题（"light" / "dark"）。</summary>
     void SetTheme(string variant);
 
