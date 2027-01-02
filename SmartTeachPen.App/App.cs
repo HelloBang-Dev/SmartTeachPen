@@ -471,6 +471,36 @@ public sealed class App : Application
                 }, TimeSpan.FromMilliseconds(150));
             }
 
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--circle-test", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--circle-test 摆好圆规并直接触发一次画圆动画
+                var circleTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++circleTries < 80) return true;
+                    Capsule?.CircleDebug();
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a =>
+                    a.StartsWith("--ruler", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--ruler=line|tri45|tri60|protractor|compass 进批注并直接把尺规摆出来
+                var rawRuler = Environment.GetCommandLineArgs()
+                    .FirstOrDefault(a => a.StartsWith("--ruler", StringComparison.OrdinalIgnoreCase));
+                var rulerMode = "line";
+                if (rawRuler is not null && rawRuler.Contains('='))
+                    rulerMode = rawRuler[(rawRuler.IndexOf('=') + 1)..].Trim();
+                var rulerTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++rulerTries < 80) return true;
+                    Capsule?.RulerDebug(rulerMode);
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--shape-select", StringComparison.OrdinalIgnoreCase)))
             {
                 // 调试用：--shape-select 画一个矩形并切到形状选择档（截图核对主栏按钮）

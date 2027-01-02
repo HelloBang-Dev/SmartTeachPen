@@ -109,7 +109,7 @@ public sealed class AppSettings
         EraserRadius = Math.Clamp(EraserRadius, 8, 120);
         if (string.IsNullOrWhiteSpace(Accent) || !Accent.StartsWith('#')) Accent = "#4C8DFF";
         if (string.IsNullOrWhiteSpace(PenColor) || !PenColor.StartsWith('#')) PenColor = "#FFFF3B30";
-        if (RulerMode is not ("line" or "protractor")) RulerMode = "off";
+        if (RulerMode is not ("line" or "tri45" or "tri60" or "protractor" or "compass")) RulerMode = "off";
         if (TtsEngine is not ("edge")) TtsEngine = "sapi";
         if (RollCallChannel is not ("sti" or "both")) RollCallChannel = "overlay";
         TtsRate = Math.Clamp(TtsRate, -8, 8);

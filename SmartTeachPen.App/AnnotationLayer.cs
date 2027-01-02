@@ -62,6 +62,18 @@ public sealed class AnnotationLayer : Window
             ShapePresenceChanged?.Invoke();
         };
         _ruler = new RulerOverlay(cfg);
+        // 尺子自己带的 × ：收掉尺子并把状态回给主栏
+        _ruler.CloseRequested += () =>
+        {
+            SetRuler("off");
+            RulerClosed?.Invoke();
+        };
+        // 圆规「画圆」：以针尖为圆心，按当前半径在画布上走一圈，同时圆规跟着转
+        _ruler.CircleRequested += () =>
+        {
+            _ruler.BeginSpin();
+            _ink.StartCircle(_ruler.NeedleWorld, _ruler.Radius, _ruler.SpinTip);
+        };
         _ink.Ruler = _ruler;
         _ink.Shapes = _shapes;
         _ink.Snap = p => _ruler.Snap(p);
@@ -277,7 +289,25 @@ public sealed class AnnotationLayer : Window
         _ruler.ResetPosition();
     }
 
+    /// <summary>尺规被工具条上的 × 关掉时，宿主（主栏 / 画板）要跟着把选中态收回去。</summary>
+    public event Action? RulerClosed;
+
     public string RulerMode => _ruler.Mode;
+
+    /// <summary>调试：直接走一遍圆规画圆（不依赖鼠标）。</summary>
+    public void StartCircleDebug()
+    {
+        _ruler.BeginSpin();
+        _ink.StartCircle(_ruler.NeedleWorld, _ruler.Radius, _ruler.SpinTip);
+    }
+
+    /// <summary>调试：把尺规内部锚点与吸附结果回显出来（核对吸附是否对得上尺边）。</summary>
+    public string RulerProbe()
+    {
+        var c = new Point(_ruler.Bounds.Width / 2, _ruler.Bounds.Height / 2);
+        return $"rulerBounds={_ruler.Bounds.Width}x{_ruler.Bounds.Height} radius={_ruler.Radius} mode={_ruler.Mode} snapCfg={_cfg.RulerSnap} " +
+               $"center={c} snap46={_ruler.Snap(new Point(c.X, c.Y - 46))}";
+    }
 
     /// <summary>形状：null 表示不画，点一下图形可以拖动。</summary>
     public void SetShapeKind(ShapeKind? kind)

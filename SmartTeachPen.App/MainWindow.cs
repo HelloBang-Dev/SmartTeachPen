@@ -1354,6 +1354,23 @@ public sealed class MainWindow : Window
         if (clicked) ToggleExpand();
     }
 
+    /// <summary>调试用：--ruler=line|tri45|tri60|protractor|compass 进批注并直接把尺规摆出来（截图核对用）。</summary>
+    public void RulerDebug(string mode)
+    {
+        if (!_annotating) ToggleAnnotate();
+        _cfg.RulerMode = mode;
+        _cfg.Save();
+        _layer.SetRuler(mode);
+        KeepOnTop();
+    }
+
+    /// <summary>调试用：--circle-test 摆好圆规并按一次「画圆」，核对圆心标记与圆规跟转。</summary>
+    public void CircleDebug()
+    {
+        RulerDebug("compass");
+        _layer.StartCircleDebug();
+    }
+
     /// <summary>调试用：--ink-stress=N 进批注并塞满板书，压测重绘（配合 STP_INK_TRACE 看帧耗时）。</summary>
     public void InkStressDebug(int count = 300)
     {

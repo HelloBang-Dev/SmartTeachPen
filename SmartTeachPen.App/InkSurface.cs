@@ -109,12 +109,116 @@ public sealed class InkSurface : Control
     /// <summary>当前尺规（拖尺子、滚轮转向都从画布的指针里转发）。</summary>
     public RulerOverlay? Ruler { get; set; }
 
+    // 圆规「画圆」动画：以针尖为圆心，笔沿着圆周一点点走出一圈
+    private DispatcherTimer? _circleTimer;
+    private Stroke? _circleStroke;
+    private Point _circleCenter;
+    private double _circleRadius;
+    private double _circleAngle;
+
+    /// <summary>一个小圆环的点集（用来标圆心）。</summary>
+    private static List<Point> BuildRing(Point c, double r)
+    {
+        var list = new List<Point>(13);
+        for (var d = 0; d <= 360; d += 30)
+        {
+            var rad = d * Math.PI / 180;
+            list.Add(new Point(c.X + Math.Cos(rad) * r, c.Y + Math.Sin(rad) * r));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 圆规画圆：先在圆心打一枚小圆圈，再从 0° 开始每帧推进几度让笔迹长出来，
+    /// 画满 360° 补一个闭合点收尾；spin 每帧回调一次，宿主用它让圆规本体跟着转。
+    /// </summary>
+    public void StartCircle(Point center, double radius, Action<double>? spin = null)
+    {
+        if (_drawing || radius < 10) return;
+        PushHistory();
+        var style = PenStyle();
+        var color = StpTheme.Parse(_cfg.PenColor, Color.Parse("#FFFF3B30"));
+        if (style.Alpha < 1) color = Color.FromArgb((byte)(style.Alpha * 255), color.R, color.G, color.B);
+        var brush = new SolidColorBrush(color);
+        var width = _cfg.PenWidth * style.Factor;
+
+        // 圆心：只画一枚干净的小圆圈，一个圆就一个圆心
+        _strokes.Add(new Stroke
+        {
+            Points = BuildRing(center, 6.5),
+            Widths = Enumerable.Repeat(Math.Max(2.0, width * 0.42), 13).ToList(),
+            Brush = brush,
+            Width = Math.Max(2.0, width * 0.42)
+        });
+
+        var stroke = new Stroke
+        {
+            Points = new List<Point>(),
+            Widths = new List<double>(),
+            Brush = brush,
+            Width = width
+        };
+        _strokes.Add(stroke);
+        _circleStroke = stroke;
+        _current = stroke;
+        _circleCenter = center;
+        _circleRadius = radius;
+        _circleAngle = 0;
+        _drawing = true;
+        // 起点先落一个点，第一帧就能看见笔尖已经贴上去了
+        stroke.Points.Add(new Point(center.X + radius, center.Y));
+        stroke.Widths.Add(width);
+        InvalidateVisual();
+
+        // 一圈大约 0.9 秒：每帧推进 6°，整圈按当前角度重算一遍再画，
+        // 这样每一帧都是一个连续的弧，不会因为逐点追加出现接缝或飞线
+        _circleTimer?.Stop();
+        _circleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+        _circleTimer.Tick += (_, _) =>
+        {
+            if (_circleStroke is null) return;
+            _circleAngle = Math.Min(360, _circleAngle + 6);
+
+            var pts = _circleStroke.Points;
+            var wds = _circleStroke.Widths;
+            pts.Clear();
+            wds.Clear();
+            var w = _circleStroke.Width;
+            for (var d = 0; d <= _circleAngle; d += 3)
+            {
+                var rad = d * Math.PI / 180;
+                pts.Add(new Point(
+                    _circleCenter.X + Math.Cos(rad) * _circleRadius,
+                    _circleCenter.Y + Math.Sin(rad) * _circleRadius));
+                wds.Add(w);
+            }
+            // 收口：最后一帧把起点补上，圆闭合
+            if (_circleAngle >= 360)
+            {
+                pts.Add(new Point(_circleCenter.X + _circleRadius, _circleCenter.Y));
+                wds.Add(w);
+            }
+            _circleStroke.Paths = null;
+            spin?.Invoke(_circleAngle);
+            InvalidateVisual();
+
+            if (_circleAngle < 360) return;
+            _circleTimer?.Stop();
+            _circleTimer = null;
+            _circleStroke = null;
+            _current = null;
+            _drawing = false;
+            InvalidateVisual();
+        };
+        _circleTimer.Start();
+    }
+
     /// <summary>形状/函数层：笔迹照常画，图形拖动由这里转发。</summary>
     public ShapeLayer? Shapes { get; set; }
 
     private bool _shaping;
 
-    private bool _draggingRuler;
+    private bool _rulerInteracting;
 
     public InkSurface(AppSettings cfg)
     {
@@ -311,15 +415,16 @@ public sealed class InkSurface : Control
             if (TryPalmErase(e.Pointer)) return;
         }
 
-        _tempErase = right;   // 右键按住就是橡皮，跟 Inkeys 一样顺手擦
         Focus();
-        if (Ruler is not null && Ruler.HitBody(e.GetPosition(this)))
+        // 尺规优先：点在工具条的圆钮（× / 密度 / 旋转 / 拉伸）、线型·单位小卡、或者尺身上，
+        // 都由尺规自己吃掉；返回 false 才轮到落笔 —— 点绿色指示器走的就是这条路，笔会贴到尺边画线。
+        if (Ruler is { Mode: not "off" } rulerTry && rulerTry.TryPress(e.GetPosition(this)))
         {
-            _draggingRuler = true;
-            Ruler.BeginDrag(e.GetPosition(this));
+            _rulerInteracting = true;
             e.Pointer.Capture(this);
             return;
         }
+        _tempErase = right;   // 右键按住就是橡皮，跟 Inkeys 一样顺手擦
         // 橡皮最优先：就算手上还挂着「画形状」的档，点了橡皮也要能直接擦，
         // 不能被下面的形状拖建抢走按下事件（这正是之前「选了形状就切不了橡皮」的原因）。
         // 面积擦同时管笔画和形状。
@@ -376,11 +481,12 @@ public sealed class InkSurface : Control
                 return;
             }
         }
-        if (_draggingRuler)
+        if (_rulerInteracting)
         {
-            Ruler?.DragTo(raw);
+            Ruler?.Move(raw);
             return;
         }
+        Ruler?.Hover(raw);   // 没按的时候绿指示器跟着笔走
         if (_shaping)
         {
             Shapes?.TryMove(raw);
@@ -420,10 +526,10 @@ public sealed class InkSurface : Control
             _palmHull.Clear();
         }
 
-        if (_draggingRuler)
+        if (_rulerInteracting)
         {
-            _draggingRuler = false;
-            Ruler?.EndDrag();
+            _rulerInteracting = false;
+            Ruler?.Release();
             e.Pointer.Capture(null);
             return;
         }
