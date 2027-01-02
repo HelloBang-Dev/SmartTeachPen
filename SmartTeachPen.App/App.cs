@@ -50,11 +50,6 @@ public sealed class App : Application
     /// <summary>版本代号。</summary>
     public const string VersionName = "普奇罗米·琳达 Puchi Romi Linda";
 
-    private static Mutex? _mutex;
-    private static EventWaitHandle? _activate;
-    private static EventWaitHandle? _shutdown;
-    private static Thread? _shutdownThread;
-    private static Thread? _activateThread;
     private static DispatcherTimer? _weatherTimer;
     private static SplashWindow? _splash;
     private static OobeWindow? _oobe;
@@ -143,29 +138,14 @@ public sealed class App : Application
                 return;
             }
 
-            // 单实例由 Program.Main 的互斥量把关（第二个进程根本起不来），这里只建「叫到前面」的事件
-            _activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SmartTeachPen.Avalonia.Activate");
-            _activateThread = new Thread(() =>
-            {
-                while (_activate.WaitOne())
-                    Dispatcher.UIThread.Post(() => Capsule?.OpenSettings());
-            }) { IsBackground = true, Name = "stp-activate" };
-
-            // 「重启向导」确认后，第二个实例往这个事件上打一枪，本实例收到就保存并退出
-            _shutdown = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShutdownName);
-            _shutdownThread = new Thread(() =>
-            {
-                try
+            // 单实例由 Program 的 InstanceSignals 把关（第二个进程根本起不来），这里只挂「叫到前面」和「请重启」两条通道
+            Program.Signals.StartListening(
+                onActivate: () => Dispatcher.UIThread.Post(() => Capsule?.OpenSettings()),
+                onShutdown: () => Dispatcher.UIThread.Post(() =>
                 {
-                    while (_shutdown.WaitOne())
-                        Dispatcher.UIThread.Post(() =>
-                        {
-                            Log.Info("收到重启请求，退出当前实例");
-                            ExitApp();
-                        });
-                }
-                catch (Exception ex) { Log.Error("重启信号监听结束", ex); }
-            }) { IsBackground = true, Name = "stp-shutdown" };
+                    Log.Info("收到重启请求，退出当前实例");
+                    ExitApp();
+                }));
 
             // 首次启动：应用主体（胶囊 / 托盘 / 批注 / 插件 / 天气）全部不启动，屏幕上只露出向导。
             // 向导走完后重启整个进程，重启后才是带全部功能的正常 SmartTeachPen。
@@ -193,9 +173,6 @@ public sealed class App : Application
                 base.OnFrameworkInitializationCompleted();
                 return;
             }
-
-            _activateThread.Start();
-            _shutdownThread.Start();
 
             // 「预览版告知」：每次开启应用都先弹这一张（不再按版本号只记一次）。
             // 点「我已知晓」或右上角关闭 → 记一笔并重启，这一轮重启带 --skip-beta，直接进主栏，
@@ -727,15 +704,7 @@ public sealed class App : Application
         try { Settings.Save(); } catch { }
         try
         {
-            if (_mutex is not null)
-            {
-                try { _mutex.ReleaseMutex(); } catch { /* 不是持有线程就算了 */ }
-                _mutex.Dispose();
-                _mutex = null;
-            }
             Program.ReleaseSingle();
-            _activate?.Dispose();
-            _activate = null;
         }
         catch (Exception ex) { Log.Error("释放单实例句柄失败", ex); }
 
