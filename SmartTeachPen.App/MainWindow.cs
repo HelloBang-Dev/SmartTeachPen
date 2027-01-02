@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Threading;
 
 namespace SmartTeachPen.App;
@@ -252,11 +253,30 @@ public sealed class MainWindow : Window
     /// <summary>球心屏幕 Y（像素）。这是主栏位置的唯一真相：高度怎么变都由它反推窗口顶边，球自然不动。</summary>
     private double _ballY;
 
+    /// <summary>
+    /// 主栏此刻真正待在（或目标落在）的那块屏。多显示器缩放不一致时，
+    /// 任何"按主屏算"的地方都会在跨屏后算错边界和物理尺寸，统一走这里。
+    /// </summary>
+    private Screen? CapsuleScreen(PixelPoint? probe = null)
+    {
+        var p = probe ?? new PixelPoint(
+            Position.X + (int)Math.Max(1, Bounds.Width * 0.5),
+            Position.Y + (int)Math.Max(1, Bounds.Height * 0.5));
+        return Screens.ScreenFromPoint(p) ?? Screens.ScreenFromWindow(this) ?? Screens.Primary;
+    }
+
+    /// <summary>主栏此刻所在屏的缩放系数（跨屏后不能再用窗口旧的 RenderScaling）。</summary>
+    private double CapsuleScale()
+    {
+        var s = CapsuleScreen()?.Scaling ?? RenderScaling;
+        return s > 0 ? s : 1;
+    }
+
     /// <summary>把球心夹进工作区：主栏不能顶出屏幕上沿，球也不能沉到任务栏下面。</summary>
     private double ClampBall(double ball, double hPx, double offPx)
     {
-        var scr = RenderScaling;
-        if (Screens.Primary is not { } s) return ball;
+        if (CapsuleScreen() is not { } s) return ball;
+        var scr = s.Scaling > 0 ? s.Scaling : 1;
         var wa = s.WorkingArea;
         var m = 4 * scr;
         // 离底预留按"最靠下的那种状态"算（展开态球离底更远），这样收纳状态下摆到底，
@@ -271,7 +291,8 @@ public sealed class MainWindow : Window
     private void ApplyFromBall(double ballY = 0)
     {
         if (_presenting || _capsuleAnimating || _capsuleDragging) return;
-        var scr = RenderScaling;
+        var scr = CapsuleScreen()?.Scaling ?? RenderScaling;
+        if (scr <= 0) scr = 1;
         var hPx = Bounds.Height * scr;
         if (hPx <= 1) return;
         var offPx = BallCenterFromBottom() * scr;
@@ -891,12 +912,17 @@ public sealed class MainWindow : Window
     {
         // 拖动中一律不夹：手指在带着窗口走，任何自动挪位置都会变成"跳一下"；动画中也不许插一脚
         if (_capsuleDragging || _presenting || _capsuleAnimating) return;
-        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        // 夹取必须按「主栏自己所在的那块屏」来算：以前写死 Screens.Primary，
+        // 多显示器缩放不一致（150% + 100%）时跨屏后会被主屏的边界和缩放拉回一段，
+        // 这就是"拖过去位置偏了、再拖一次才归位"的根因。
+        var screen = CapsuleScreen() ?? Screens.All.FirstOrDefault();
         if (screen is null) return;
         // 尺寸还没量出来（刚重建那一瞬间 Bounds 是 0）就别夹，否则会把主栏甩到左上角
         if (Bounds.Width < 10 || Bounds.Height < 10) return;
         var wa = screen.WorkingArea;
-        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
+        // 用屏的缩放而不是 RenderScaling：跨屏那一两帧 RenderScaling 还停在旧屏上，
+        // 拿它算出来的物理宽高一定差一截，夹完就成了位置偏移。
+        var scale = screen.Scaling > 0 ? screen.Scaling : 1;
         var w = (int)(Bounds.Width * scale);
         var hPx = Bounds.Height * scale;
         var offPx = BallCenterFromBottom() * scale;
@@ -972,10 +998,13 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>当前球心（屏幕像素）。有基准值就用手上的，没有就按窗口反推。</summary>
-    private double CurrentBallY() =>
-        _ballY > 0
-            ? _ballY
-            : Position.Y + Bounds.Height * RenderScaling - BallCenterFromBottom() * RenderScaling;
+    private double CurrentBallY()
+    {
+        if (_ballY > 0) return _ballY;
+        var scr = CapsuleScreen()?.Scaling ?? RenderScaling;
+        if (scr <= 0) scr = 1;
+        return Position.Y + Bounds.Height * scr - BallCenterFromBottom() * scr;
+    }
 
     private DispatcherTimer? _capsuleAnim;
     private bool _capsuleAnimating;
@@ -1255,8 +1284,6 @@ public sealed class MainWindow : Window
     /// </summary>
     private void ApplyDrag(PixelPoint now, PixelPoint? prev)
     {
-        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
-
         // 位移一律用「相邻两帧的增量」累加到上一帧的目标位置：
         // ① 鼠标坐标绝对准确，增量累加与"起点 + 总位移"等价；
         // ② 手指/笔坐标是"窗口内位置 + 窗口位置"推出来的，万一系统那边的窗口位置慢一帧，
@@ -1269,10 +1296,14 @@ public sealed class MainWindow : Window
         var x = aim.X;
         var y = aim.Y;
 
-        // 跟着手指走，只保证整条留在工作区里；边距只留 4px（以前 12px，手感像"贴不到边"）
-        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        // 边界和缩放都按「目标位置落在哪块屏」算：多屏缩放不同（150% + 100%）时，
+        // 用主屏或旧屏的缩放去算窗口物理宽高，跨屏一瞬就会被夹歪一段。
+        var screen = Screens.ScreenFromPoint(aim)
+                     ?? Screens.ScreenFromWindow(this)
+                     ?? Screens.Primary;
         if (screen is not null)
         {
+            var scale = screen.Scaling > 0 ? screen.Scaling : 1;
             var wa = screen.WorkingArea;
             var gap = (int)(4 * scale);
             var w = (int)(Bounds.Width * scale);
@@ -1298,14 +1329,46 @@ public sealed class MainWindow : Window
         _capsuleMoved = false;
         // 先把「球心」同步到这次拖到的位置，再夹一次 ——
         // 以前顺序反了：ClampOnScreen 用的是拖动前的旧球心，于是横向能拖、纵向一松手就被拉回原位。
-        _ballY = Position.Y + Bounds.Height * RenderScaling - BallCenterFromBottom() * RenderScaling;
+        // 球心按「主栏此刻所在屏」的缩放算：跨屏（150% ↔ 100%）时窗口物理高度会变，
+        // 拿旧屏缩放算出来的球心一定是错的，松手后整条就偏一段 —— 这正是老的"跨屏偏移"。
+        var relScale = CapsuleScale();
+        _ballY = Position.Y + Bounds.Height * relScale - BallCenterFromBottom() * relScale;
         ClampOnScreen();   // 松手才夹一次，保证不会停在屏幕外
-        _ballY = Position.Y + Bounds.Height * RenderScaling - BallCenterFromBottom() * RenderScaling;
+        relScale = CapsuleScale();
+        _ballY = Position.Y + Bounds.Height * relScale - BallCenterFromBottom() * relScale;
         _cfg.CapsuleX = Position.X;
         _cfg.CapsuleY = Position.Y;
         _cfg.Save();
         // 一点都没挪才算点击；挪过就不能再触发展开，否则拖完一松手又展开一次
         if (clicked) ToggleExpand();
+    }
+
+    /// <summary>调试用：--ink-stress=N 进批注并塞满板书，压测重绘（配合 STP_INK_TRACE 看帧耗时）。</summary>
+    public void InkStressDebug(int count = 300)
+    {
+        if (!_annotating) ToggleAnnotate();
+        DispatcherTimer.RunOnce(() =>
+        {
+            _layer.Ink.StressFill(count);
+            var ticks = 0;
+            // 连续刷 60 帧（约 2 秒）模拟连续落笔时的整画布重绘，然后停手
+            DispatcherTimer.Run(() =>
+            {
+                _layer.Ink.InvalidateVisual();
+                return ++ticks < 60;
+            }, TimeSpan.FromMilliseconds(33));
+        }, TimeSpan.FromMilliseconds(1400));
+    }
+
+    /// <summary>调试用：--ink-erase-test 塞笔后横扫橡皮，量擦除开销（配合 STP_INK_TRACE 看帧耗时）。</summary>
+    public void InkEraseTestDebug(int count = 300)
+    {
+        if (!_annotating) ToggleAnnotate();
+        DispatcherTimer.RunOnce(() =>
+        {
+            _layer.Ink.StressFill(count);
+            DispatcherTimer.RunOnce(() => _layer.Ink.EraseScanTest(), TimeSpan.FromMilliseconds(800));
+        }, TimeSpan.FromMilliseconds(1400));
     }
 
     /// <summary>调试用（--annotate）：直接进批注模式，省得手点主栏。</summary>

@@ -2,6 +2,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using System.IO;
 using System.Text.Json;
 
@@ -60,6 +62,31 @@ public sealed class InkSurface : Control
     }
 
     public bool IsErasing => _eraser || _tempErase;
+
+    // 橡皮拖动时不必每 16ms 重绘一次整层（几千笔时那一帧最贵）：压到 ~25fps，
+    // 但停手后一定补一次重绘，不然最后一个位置擦的看不出来。
+    private DateTime _erasePaintAt = DateTime.MinValue;
+    private bool _erasePaintPending;
+
+    private void RequestErasePaint()
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _erasePaintAt).TotalMilliseconds >= 40)
+        {
+            _erasePaintAt = now;
+            _erasePaintPending = false;
+            InvalidateVisual();
+            return;
+        }
+        if (_erasePaintPending) return;
+        _erasePaintPending = true;
+        DispatcherTimer.RunOnce(() =>
+        {
+            _erasePaintPending = false;
+            _erasePaintAt = DateTime.UtcNow;
+            InvalidateVisual();
+        }, TimeSpan.FromMilliseconds(40));
+    }
 
     /// <summary>滚轮调粗细后通知外面（好让主栏/气泡同步）。</summary>
     public event Action<double>? PenWidthChanged;
@@ -482,16 +509,13 @@ public sealed class InkSurface : Control
         }
         _strokes.Clear();
         _strokes.AddRange(next);
-        InvalidateVisual();
+        RequestErasePaint();
     }
-
-    // ---------------- 面积手掌擦 ----------------
 
     /// <summary>
     /// 手掌判定的入口：触点够多、围出来的凸包够大就认成手掌，
     /// 拿这块面积当橡皮擦一遍，并且不落笔。返回 true 表示这次按下已经被手掌擦吃掉。
-    /// </summary>
-    /// <summary>
+    /// </summary>    /// <summary>
     /// 手掌判定的入口：触点够多、围出来的凸包够大就认成手掌。
     /// 但「支撑掌」（写字时手掌搭在屏上）和「擦除掌」（想擦一块）长得一样，
     /// 所以先等一小会儿：这期间笔落下了就是支撑掌，什么都不做；否则才开擦。
@@ -580,7 +604,7 @@ public sealed class InkSurface : Control
             _strokes.Clear();
             _strokes.AddRange(next);
         }
-        InvalidateVisual();      // 手掌圈要跟手走，擦没擦到都得重绘
+        RequestErasePaint();      // 手掌圈要跟手走；降频到 ~25fps，满屏板书时不至于把帧率吃光
     }
 
     private static Rect RegionBox(IReadOnlyList<Point> poly)
@@ -629,12 +653,12 @@ public sealed class InkSurface : Control
         {
             if (erased(s.Points[i]))
             {
-                if (pts is not null)
+                if (pts is not null && Keep(pts))
                 {
                     result.Add(Clone(s, pts, ws!));
-                    pts = null;
-                    ws = null;
                 }
+                pts = null;
+                ws = null;
                 continue;
             }
 
@@ -644,8 +668,18 @@ public sealed class InkSurface : Control
             ws.Add(s.Widths.Count > i ? s.Widths[i] : s.Width);
         }
 
-        if (pts is not null) result.Add(Clone(s, pts, ws!));
+        if (pts is not null && Keep(pts)) result.Add(Clone(s, pts, ws!));
         return result;
+
+        // 擦除会在边界上切出很多只有几个点、还没手指粗的碎渣。
+        // 以前这些碎渣全都留着，擦几下笔数就翻几倍，越擦越卡 —— 直接丢掉。
+        static bool Keep(List<Point> p)
+        {
+            if (p.Count >= 6) return true;
+            double len = 0;
+            for (var i = 1; i < p.Count; i++) len += Distance(p[i - 1], p[i]);
+            return len >= 3;
+        }
     }
 
     private static Stroke Clone(Stroke s, List<Point> pts, List<double> ws) => new()
@@ -784,13 +818,221 @@ public sealed class InkSurface : Control
         InvalidateVisual();
     }
 
+    /// <summary>编辑笔画集合后让缓存知道失效（尺寸/缩放/集合任何变化都会由 CacheMatches 自动发现，
+    /// 这里只留给外部强制刷新用）。</summary>
+    public void InvalidateInkCache()
+    {
+        _inkCache = null;
+        _cachedSet = Array.Empty<Stroke>();
+        InvalidateVisual();
+    }
+
+    // ---------------- 板书位图缓存（低配机满屏批注的关键） ----------------
+    private RenderTargetBitmap? _inkCache;
+    private Stroke[] _cachedSet = Array.Empty<Stroke>();
+    private Size _cacheSize;
+    private double _cacheScale;
+    private int _cacheMisses;
+
+    // 帧耗时采样（STP_INK_TRACE=1 时每 60 帧写一条日志，用来量化"满屏批注还掉不掉帧"）
+    private static readonly bool _inkTrace = Environment.GetEnvironmentVariable("STP_INK_TRACE") is { Length: > 0 };
+    private readonly List<double> _frameMs = new();
+
+    private void TrackFrame(long t0)
+    {
+        var ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        _frameMs.Add(ms);
+        if (_frameMs.Count < 60) return;
+        double sum = 0, max = 0;
+        foreach (var m in _frameMs)
+        {
+            sum += m;
+            if (m > max) max = m;
+        }
+        Log.Info($"画布 Render：{_strokes.Count} 笔，位图缓存={(_inkCache is not null ? "有" : "无")}，60 帧平均 {sum / _frameMs.Count:0.00} ms，最大 {max:0.00} ms");
+        _frameMs.Clear();
+    }
+
+    /// <summary>笔画太少时不建缓存：直接画更快，也省下十几 MB 位图内存（1 GB 机器友好）。</summary>
+    private const int CacheMinStrokes = 20;
+
+    /// <summary>缓存底图上最多允许"落后"多少笔还靠逐笔补画顶上，再多就折叠一次（别让补画越拉越长）。</summary>
+    private const int CacheFoldLimit = 200;
+
+    private int PaintableCount => _strokes.Count - (_drawing && _current is not null ? 1 : 0);
+
+    private bool SizeMatches(double scale) =>
+        Math.Abs(_cacheSize.Width - Bounds.Width) <= 0.5 &&
+        Math.Abs(_cacheSize.Height - Bounds.Height) <= 0.5 &&
+        Math.Abs(_cacheScale - scale) <= 0.001;
+
+    /// <summary>缓存里那批笔是否仍是集合的前缀（只有末尾追加才成立）。</summary>
+    private bool PrefixMatches(int n)
+    {
+        if (_inkCache is null) return false;
+        if (n < _cachedSet.Length) return false;
+        for (var i = 0; i < _cachedSet.Length; i++)
+            if (!ReferenceEquals(_cachedSet[i], _strokes[i])) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// 缓存还能不能当底图：尺寸/缩放对得上，且那批笔仍是集合的前缀。
+    /// 撤销、面积擦、清屏、恢复会打断前缀，必须重新折叠。
+    /// </summary>
+    private bool CacheUsable(double scale, int n) =>
+        n >= CacheMinStrokes && SizeMatches(scale) && PrefixMatches(n);
+
+    private void DropCache()
+    {
+        _inkCache = null;
+        _cachedSet = Array.Empty<Stroke>();
+    }
+
+    private void RebuildCache(double scale)
+    {
+        var w = Bounds.Width;
+        var h = Bounds.Height;
+        var n = PaintableCount;
+        if (w < 1 || h < 1 || n < CacheMinStrokes)
+        {
+            DropCache();
+            return;
+        }
+
+        // 底图按 DIP 分辨率存（不按物理像素）：1 GB 机器上少一半位图内存和一半 blit 带宽，
+        // 批注线粗，肉眼看不出差别。绘制坐标本来就是 DIP，正好 1:1。
+        var pw = Math.Max(1, (int)Math.Ceiling(w));
+        var ph = Math.Max(1, (int)Math.Ceiling(h));
+        RenderTargetBitmap? old = null;
+        var reuse = false;
+        if (_inkCache is { } cached && SizeMatches(scale) && PrefixMatches(n))
+        {
+            old = cached;
+            reuse = true;
+        }
+
+        var bmp = new RenderTargetBitmap(new PixelSize(pw, ph), new Vector(96, 96));
+        using (var dc = bmp.CreateDrawingContext())
+        {
+            var from = 0;
+            if (reuse && old is not null)
+            {
+                dc.DrawImage(old, new Rect(0, 0, w, h));
+                from = _cachedSet.Length;
+            }
+            for (var i = from; i < n; i++) DrawStroke(dc, _strokes[i]);
+        }
+
+        _inkCache = bmp;
+        _cacheSize = new Size(w, h);
+        _cacheScale = scale;
+        _cachedSet = _strokes.Take(n).ToArray();
+        if (_inkTrace) Log.Info($"画布缓存折叠：{n} 笔（补画 {n - (reuse ? _cachedSet.Length : 0)}）");
+    }
+
+    /// <summary>调试（--ink-erase-test）：塞完笔沿对角线扫一遍橡皮，量擦除算法本身的真实开销。</summary>
+    public void EraseScanTest()
+    {
+        var before = _strokes.Count;
+        var sw = new System.Diagnostics.Stopwatch();
+        double total = 0, max = 0;
+        var w = Math.Max(50, Bounds.Width);
+        var h = Math.Max(50, Bounds.Height);
+        _tempErase = true;
+        for (var i = 0; i < 40; i++)
+        {
+            var p = new Point(w * (0.1 + 0.8 * i / 39.0), h * (0.15 + 0.7 * i / 39.0));
+            sw.Restart();
+            EraseAt(p);
+            sw.Stop();
+            total += sw.Elapsed.TotalMilliseconds;
+            if (sw.Elapsed.TotalMilliseconds > max) max = sw.Elapsed.TotalMilliseconds;
+        }
+        _tempErase = false;
+        Log.Info($"橡皮压测：40 步横扫，算法合计 {total:0.0} ms，单步最大 {max:0.0} ms；笔数 {before} → {_strokes.Count}");
+    }
+
+    /// <summary>调试（--ink-stress）：塞满随机笔画，压测满屏板书下的重绘开销。</summary>
+    public int StressFill(int count)
+    {
+        _strokes.Clear();
+        _history.Clear();
+        _redo.Clear();
+        var rnd = new Random(20270102);
+        var w = Bounds.Width > 10 ? Bounds.Width : 1920;
+        var h = Bounds.Height > 10 ? Bounds.Height : 1080;
+        var brush = new SolidColorBrush(Color.Parse("#D9333333"));
+        for (var i = 0; i < count; i++)
+        {
+            var pts = new List<Point>(46);
+            var wds = new List<double>(46);
+            double x = rnd.NextDouble() * w, y = rnd.NextDouble() * h;
+            for (var k = 0; k < 44; k++)
+            {
+                pts.Add(new Point(x, y));
+                wds.Add(3);
+                x = Math.Clamp(x + rnd.NextDouble() * 70 - 35, 1, Math.Max(2, w - 1));
+                y = Math.Clamp(y + rnd.NextDouble() * 70 - 35, 1, Math.Max(2, h - 1));
+            }
+            _strokes.Add(new Stroke { Points = pts, Widths = wds, Brush = brush, Width = 3 });
+        }
+        InvalidateInkCache();
+        Log.Info($"压测：已塞入 {count} 笔，画布 {w:0}x{h:0}");
+        return count;
+    }
+
     public override void Render(DrawingContext context)
     {
+        var traceT0 = _inkTrace ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+
         // 透明底：Control 自己画一层，确保整块区域可命中
         context.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size));
 
-        // 每笔一条合并路径，不再逐线段 DrawLine：几百笔板书重绘也不掉帧
-        foreach (var s in _strokes) DrawStroke(context, s);
+        var cacheScale = (VisualRoot as TopLevel)?.RenderScaling ?? 1.0;
+        if (cacheScale <= 0) cacheScale = 1.0;
+
+        if (Bounds.Width >= 1 && Bounds.Height >= 1)
+        {
+            var paintable = PaintableCount;
+            if (paintable < CacheMinStrokes)
+            {
+                // 笔画少：直接逐笔画，不占位图内存
+                _inkCache = null;
+                _cachedSet = Array.Empty<Stroke>();
+                for (var i = 0; i < paintable; i++) DrawStroke(context, _strokes[i]);
+            }
+            else
+            {
+                if (CacheUsable(cacheScale, paintable))
+                {
+                    _cacheMisses = 0;
+                    // 新画完的笔攒够一小批再折叠进底图，避免每笔都摊一次
+                    if (paintable - _cachedSet.Length > CacheFoldLimit) RebuildCache(cacheScale);
+                }
+                else
+                {
+                    // 只重建一次：面积擦 / 手掌擦 / 连续撤销会一帧一变，
+                    // 若每帧都从头重走整场板书，低配机直接卡死。连续失效期间逐笔画，稳定后下一帧再重建。
+                    _cacheMisses++;
+                    if (_cacheMisses == 1) RebuildCache(cacheScale);
+                }
+
+                if (_inkCache is { } cache)
+                {
+                    // 底图整张 blit 上屏，之后新画完的笔逐笔补上（通常只有一两笔）
+                    context.DrawImage(cache, new Rect(0, 0, Bounds.Width, Bounds.Height));
+                    for (var i = _cachedSet.Length; i < paintable; i++) DrawStroke(context, _strokes[i]);
+                }
+                else
+                {
+                    for (var i = 0; i < paintable; i++) DrawStroke(context, _strokes[i]);
+                }
+            }
+
+            // 正在长的那一笔实时画，不入缓存
+            if (_drawing && _current is not null) DrawStroke(context, _current);
+        }
 
         // 橡皮光标：米白实心 + 略深一圈边，白板 / 深色底上都看得见（以前透明填充白边，白板上等于没画）
         if (_eraser && _pointer is { } c)
@@ -817,6 +1059,8 @@ public sealed class InkSurface : Control
                 new Pen(StpTheme.Brush(Color.FromArgb(150, 255, 255, 255)), 1.5,
                     new DashStyle(new double[] { 5, 4 }, 0)), geo);
         }
+
+        if (_inkTrace) TrackFrame(traceT0);
     }
 
     /// <summary>画一笔：单点画圆点，多点走缓存的合并路径（粗细相近的段并成一条）。</summary>

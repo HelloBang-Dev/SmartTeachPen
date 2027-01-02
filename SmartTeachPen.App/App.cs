@@ -437,6 +437,40 @@ public sealed class App : Application
                 DispatcherTimer.RunOnce(() => Capsule?.DrawKitDebug(), TimeSpan.FromMilliseconds(2600));
             }
 
+            if (Environment.GetCommandLineArgs().Any(a => a.StartsWith("--ink-erase-test", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--ink-erase-test[=笔数] 塞满板书后横扫橡皮，量擦除与重绘开销
+                var rawE = Environment.GetCommandLineArgs()
+                    .FirstOrDefault(a => a.StartsWith("--ink-erase-test", StringComparison.OrdinalIgnoreCase));
+                var eraseCount = 300;
+                if (rawE is not null && rawE.Contains('=') &&
+                    int.TryParse(rawE[(rawE.IndexOf('=') + 1)..], out var parsedE)) eraseCount = parsedE;
+                var eraseTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++eraseTries < 80) return true;
+                    Capsule?.InkEraseTestDebug(eraseCount);
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.StartsWith("--ink-stress", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--ink-stress[=笔数] 进批注并塞满板书，压测画布重绘
+                var raw = Environment.GetCommandLineArgs()
+                    .FirstOrDefault(a => a.StartsWith("--ink-stress", StringComparison.OrdinalIgnoreCase));
+                var inkCount = 300;
+                if (raw is not null && raw.Contains('=') &&
+                    int.TryParse(raw[(raw.IndexOf('=') + 1)..], out var parsedInk)) inkCount = parsedInk;
+                var inkTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++inkTries < 80) return true;
+                    Capsule?.InkStressDebug(inkCount);
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--shape-select", StringComparison.OrdinalIgnoreCase)))
             {
                 // 调试用：--shape-select 画一个矩形并切到形状选择档（截图核对主栏按钮）
