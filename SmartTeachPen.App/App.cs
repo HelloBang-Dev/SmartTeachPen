@@ -114,9 +114,12 @@ public sealed class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         // 每次启动先看数据目录：没有 data 就当成全新安装 —— 建好目录，并且强制走一遍欢迎向导
+        // 便携版第一次运行时，先把老版本留在 %LOCALAPPDATA%\SmartTeachPen 的数据复制过来（只复制，不动源）
+        AppPaths.MigrateLegacyIfNeeded();
         var freshData = !Directory.Exists(AppPaths.Data);
         AppPaths.EnsureAll();
         Settings = AppSettings.Load();
+        Log.Info($"数据目录：{AppPaths.Root}（便携={AppPaths.Portable}）");
         if (freshData)
         {
             Settings.OobeDone = false;

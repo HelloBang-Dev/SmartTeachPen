@@ -37,17 +37,15 @@ internal sealed class InstanceSignals
 
     private static string WinName(string name) => PlatformBridge.Scope + name;
 
-    private static string LockPath => Path.Combine(AppPaths.Root, "instance.lock");
+    /// <summary>数据根目录的短哈希：锁文件和 socket 都用它区分「不同安装/不同用户」。</summary>
+    private static string RootHash =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AppPaths.Root)))[..8].ToLowerInvariant();
+
+    /// <summary>锁文件放临时目录，别往 exe 旁边丢一个 instance.lock。</summary>
+    private static string LockPath => Path.Combine(Path.GetTempPath(), "stp-" + RootHash + ".lock");
 
     /// <summary>socket 路径要短（sun_path 上限 104 字节），所以放临时目录，用数据目录的哈希区分用户/实例。</summary>
-    private static string SockPath
-    {
-        get
-        {
-            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(AppPaths.Root));
-            return Path.Combine(Path.GetTempPath(), "stp-" + Convert.ToHexString(hash)[..8].ToLowerInvariant() + ".sock");
-        }
-    }
+    private static string SockPath => Path.Combine(Path.GetTempPath(), "stp-" + RootHash + ".sock");
 
     /// <summary>抢单实例权。返回 false 表示已经有一个在跑。</summary>
     public bool Claim(bool restarting)
