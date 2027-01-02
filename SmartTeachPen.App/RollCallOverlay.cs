@@ -21,16 +21,22 @@ public sealed class RollCallOverlay : Window
     private readonly TextBlock _counter = new();
     private readonly Control _emptyRow;
     private DispatcherTimer? _timer;
+    private DispatcherTimer? _autoClose;
     private bool _rolling;
+    /// <summary>「两者都要」时由外面先抽好人，浮窗直接显示这个姓名，不再自己抽一次。</summary>
+    private string? _preset;
 
     private Palette P => StpTheme.Current;
 
-    public RollCallOverlay(AppSettings cfg, string[]? demo = null)
+    public RollCallOverlay(AppSettings cfg, string[]? demo = null, string? preset = null)
     {
         _cfg = cfg;
+        _preset = preset;
         Title = "随机点名";
         Icon = AppIcons.Window;
         SystemDecorations = SystemDecorations.None;
+        // 只做完全透明：Blur/Acrylic 在无边框窗口上要么不渲染、要么把圆角外糊成黑块，
+        // 玻璃质感全部由 LiquidGlass 自绘（半透明底 + 顶部光斑 + 折射描边 + 投影）
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
         Width = 900;
@@ -47,7 +53,7 @@ public sealed class RollCallOverlay : Window
         var root = new Grid
         {
             RowDefinitions = new RowDefinitions("*,Auto"),
-            Margin = new Thickness(48, 30, 48, 22)
+            Margin = new Thickness(42, 26, 42, 18)
         };
 
         // ---- 主体：小人 + 姓名 ----
@@ -90,17 +96,8 @@ public sealed class RollCallOverlay : Window
 
         var close = CloseButton();
 
-        var card = new Border
-        {
-            CornerRadius = new CornerRadius(22),
-            // 实心不透明：点名要让全班一眼看清，不能透出底下的课件
-            Background = new SolidColorBrush(P.Dark ? Color.Parse("#FF1B1B1F") : Colors.White),
-            BorderBrush = StpTheme.Brush(P.Border),
-            BorderThickness = new Thickness(1),
-            BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 14, Blur = 40, Color = P.Shadow }),
-            ClipToBounds = true,
-            Child = root
-        };
+        // Liquid Glass 卡片：半透明玻璃底 + 顶部光斑 + 折射描边 + 柔和投影
+        var card = LiquidGlass.Card(root, P);
 
         var layer = new Grid();
         layer.Children.Add(card);
@@ -126,7 +123,39 @@ public sealed class RollCallOverlay : Window
             RefreshEmpty();
             Focus();
             Draw();          // 一点就出：打开就抽
+            ArmAutoClose();  // 抽完停几秒就自己收起来
         };
+
+        // 鼠标压在卡片上时不收，手一移开重新计时，免得想点「再抽一位」却被抢关
+        PointerEntered += (_, _) => _autoClose?.Stop();
+        PointerExited += (_, _) => ArmAutoClose();
+
+        Closed += (_, _) =>
+        {
+            _timer?.Stop();
+            _autoClose?.Stop();
+            _autoClose = null;
+        };
+    }
+
+    // ---------------- 显示时长 ----------------
+
+    /// <summary>按设置里的秒数安排自动收起；抽取动画没跑完不排，免得半路把卡片关掉。</summary>
+    private void ArmAutoClose()
+    {
+        _autoClose?.Stop();
+        _autoClose = null;
+        var sec = _cfg.RollCallSeconds;
+        if (sec <= 0 || _rolling || !IsVisible) return;
+        _autoClose = new DispatcherTimer { Interval = TimeSpan.FromSeconds(sec) };
+        _autoClose.Tick += (_, _) =>
+        {
+            _autoClose?.Stop();
+            _autoClose = null;
+            Log.Info($"点名浮窗显示 {sec} 秒到，自动收起");
+            Close();
+        };
+        _autoClose.Start();
     }
 
     // ---------------- 造型 ----------------
@@ -163,18 +192,15 @@ public sealed class RollCallOverlay : Window
 
     private Control CloseButton()
     {
-        var box = new Border
-        {
-            Width = 46,
-            Height = 42,
-            Margin = new Thickness(0, 10, 10, 0),
-            CornerRadius = new CornerRadius(10),
-            Background = Brushes.Transparent,
-            Cursor = new Cursor(StandardCursorType.Hand),
-            Child = Ui.Glyph("\uE711", 14, StpTheme.Brush(P.TextMuted), "关闭")
-        };
-        box.PointerEntered += (_, _) => box.Background = StpTheme.Brush(P.SurfaceHover);
-        box.PointerExited += (_, _) => box.Background = Brushes.Transparent;
+        // 玻璃圆钮：hover 时整体提亮，不做方角底
+        var box = LiquidGlass.Pill(Ui.Glyph("\uE711", 14, StpTheme.Brush(P.Text), "关闭"), P, 20, 0, 0);
+        box.Width = 44;
+        box.Height = 40;
+        box.Margin = new Thickness(0, 12, 12, 0);
+        var normal = box.Background;
+        var hot = new SolidColorBrush(P.Dark ? Color.Parse("#40FFFFFF") : Colors.White);
+        box.PointerEntered += (_, _) => box.Background = hot;
+        box.PointerExited += (_, _) => box.Background = normal;
         box.PointerPressed += (_, e) => { e.Handled = true; };
         box.PointerReleased += (_, e) =>
         {
@@ -187,14 +213,7 @@ public sealed class RollCallOverlay : Window
     private Control ImportButton()
     {
         var text = Ui.Label("导入名单", 13, StpTheme.Brush(P.Accent), FontWeight.SemiBold);
-        var btn = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(12, 5),
-            Background = StpTheme.Brush(P.AccentSoft),
-            Cursor = new Cursor(StandardCursorType.Hand),
-            Child = text
-        };
+        var btn = LiquidGlass.Pill(text, P, 10, 12, 5);
         btn.PointerPressed += (_, e) => e.Handled = true;
         btn.PointerReleased += async (_, e) =>
         {
@@ -262,6 +281,7 @@ public sealed class RollCallOverlay : Window
             _name.FontSize = 64;
             _counter.Text = "";
             RefreshEmpty();
+            ArmAutoClose();
             return;
         }
 
@@ -271,6 +291,7 @@ public sealed class RollCallOverlay : Window
             _name.FontSize = 64;
             _counter.Text = $"{book.All.Count} 人";
             Speak("全班都抽完了");
+            ArmAutoClose();
             return;
         }
 
@@ -289,12 +310,15 @@ public sealed class RollCallOverlay : Window
             if (tick < 18) return;
 
             _timer?.Stop();
-            var picked = Book.Pick(_cfg.RollCallNoRepeat) ?? _name.Text ?? "";
+            // 「两者都要」：外面已经抽好并推到顶栏了，这里只负责把这个名字亮出来
+            var picked = _preset ?? Book.Pick(_cfg.RollCallNoRepeat) ?? _name.Text ?? "";
+            _preset = null;
             ShowName(picked);
             _rolling = false;
             UpdateCounter();
             Speak(picked);
             Log.Info($"点名：{picked}（{book.Used.Count}/{book.All.Count}）");
+            ArmAutoClose();
         };
         _timer.Start();
     }

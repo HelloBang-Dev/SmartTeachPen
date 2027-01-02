@@ -79,7 +79,7 @@ public static class Ui
             VerticalAlignment = VerticalAlignment.Center
         };
 
-    public static Border Card(Control child, double radius, Palette p, double padding = 14) =>
+    public static Border Card(Control child, double radius, Palette p, double padding = 16) =>
         new()
         {
             CornerRadius = new CornerRadius(radius),
@@ -115,7 +115,6 @@ public static class Ui
             CornerRadius = new CornerRadius(14 * s);
             Background = Brushes.Transparent;
             HorizontalAlignment = HorizontalAlignment.Center;
-            ToolTip.SetTip(this, tip);
             Cursor = new Cursor(StandardCursorType.Hand);
             _normalGlyph = StpTheme.Brush(palette.Text);
 

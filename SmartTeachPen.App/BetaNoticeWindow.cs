@@ -76,17 +76,30 @@ public sealed class BetaNoticeWindow : Window
         var heading = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            Spacing = 12,
             Children =
             {
                 avatar,
-                new TextBlock
+                new StackPanel
                 {
-                    Text = $"欢迎使用 {App.VersionTag}-普奇罗米·琳达",
-                    FontSize = 24,
-                    FontWeight = FontWeight.SemiBold,
-                    Foreground = Ink,
-                    VerticalAlignment = VerticalAlignment.Center
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = $"欢迎使用 SmartTeachPen {App.VersionTag}",
+                            FontSize = 24,
+                            FontWeight = FontWeight.SemiBold,
+                            Foreground = Ink
+                        },
+                        new TextBlock
+                        {
+                            Text = App.VersionName,
+                            FontSize = 12.5,
+                            Foreground = new SolidColorBrush(Color.Parse("#FF6B6B6B")),
+                            Margin = new Thickness(0, 2, 0, 0)
+                        }
+                    }
                 }
             }
         };

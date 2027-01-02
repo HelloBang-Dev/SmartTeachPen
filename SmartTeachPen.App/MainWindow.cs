@@ -14,6 +14,8 @@ public sealed class MainWindow : Window
     private bool _expanded;
     private bool _annotating;
     private bool _eraser;
+    /// <summary>形状选择模式：画布上只认图形，点空白不落笔。</summary>
+    private bool _shapeSelect;
     private bool _clickThrough;
     private PixelPoint _pressPos;
     private bool _capsuleDragging;
@@ -37,6 +39,7 @@ public sealed class MainWindow : Window
     private DrawKitWindow? _drawKit;
     private MenuPopupWindow? _menu;
     private RollCallOverlay? _roll;
+    private int _stiWait;
     private FreezeLayer? _freeze;
     private bool _presenting;
     private bool _hiddenForShow;
@@ -47,6 +50,9 @@ public sealed class MainWindow : Window
     private Ui.CapButton? _btnAnnotate;
     private Border? _btnEraser;
     private Control? _eraserIcon;
+    /// <summary>「形状选择」这颗（画布上有图形时才存在）＋它的矢量图标，用来跟着模式变亮/变暗。</summary>
+    private Control? _btnShape;
+    private Control? _shapeIcon;
 
     private Palette P => StpTheme.Current;
     private double S(double v) => v * _cfg.Scale;
@@ -92,6 +98,14 @@ public sealed class MainWindow : Window
         _layer.ToggleEraserRequested += ToggleEraser;
         _layer.ToggleRulerRequested += ToggleRuler;
         _layer.PenWidthChanged += w => ShowToast($"笔粗 {w:0.#}");
+        // 一落笔 / 点一下画布，笔·橡皮收纳栏就收回主栏；再点主栏上亮着的按钮才弹回来
+        _layer.Ink.Pressed += StowTools;
+        // 画布上刚画出一个图形（或最后一个图形被擦掉）时，主栏要重排一次：
+        // 「形状选择」这颗只在有图形的时候出现
+        _layer.ShapePresenceChanged += () => Dispatcher.UIThread.Post(() =>
+        {
+            try { Build(); } catch (Exception ex) { Log.Error("主栏按形状状态重排失败", ex); }
+        }, DispatcherPriority.Background);
 
         Title = "SmartTeachPen";
         Icon = AppIcons.Window;
@@ -122,14 +136,26 @@ public sealed class MainWindow : Window
             WeatherService.Changed -= OnWeatherChanged;
         };
 
+        // 高度一变就按球心重新摆顶边：内容变长（天气两行、按钮增减）、收展切换都不会让球挪位
+        SizeChanged += (_, _) => { ApplyFromBall(); RememberHeights(); };
+
+        PlaceCapsule();   // 先按记忆摆好再长出来，窗口就不会"先出现在上面、再掉到记忆位置"
+        // 位置定好之前别让用户看见第一帧（Avalonia 是先 Show 再触发 Opened）
+        Opacity = 0;
         Build();
         Opened += (_, _) =>
         {
             PlaceCapsule();
+            // 位置摆稳了再显形，避免"先闪在默认位置一下再跳过去"
+            Dispatcher.UIThread.Post(() => { ApplyFromBall(); Opacity = 1; }, DispatcherPriority.Loaded);
             // 1.6 秒巡一次：① 把主栏重新顶到最上面（课件、放映器老爱抢）；② 判断是不是在放映，放映就切底栏
             _watch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.6) };
             _watch.Tick += (_, _) => Watch();
             _watch.Start();
+            // 截图核对用：STP_TOGGLE_EXPAND=<秒> 启动后自动切换一次展开 / 收纳
+            var dbgToggle = Environment.GetEnvironmentVariable("STP_TOGGLE_EXPAND");
+            if (int.TryParse(dbgToggle, out var sec) && sec > 0)
+                DispatcherTimer.RunOnce(ToggleExpand, TimeSpan.FromSeconds(sec));
         };
         Closed += (_, _) => _watch?.Stop();
     }
@@ -202,10 +228,12 @@ public sealed class MainWindow : Window
     /// <summary>设置页「窗口 → 启动时展开收纳栏」：立刻按新状态重排主栏。</summary>
     public void SetExpanded(bool on)
     {
+        var ball = IsVisible ? CurrentBallY() : 0;
         _expanded = on;
         _cfg.Expanded = on;
         _cfg.Save();
-        Build();
+        if (ball > 0) AnimateCapsule(ball);
+        else Build();
     }
 
     /// <summary>设置页「重置主栏位置」：清掉记忆坐标，放回默认的右侧靠上。</summary>
@@ -217,18 +245,51 @@ public sealed class MainWindow : Window
         PlaceCapsule();
     }
 
-    private void Build()
+    /// <summary>底部那颗圆球的球心离窗口底边多少 DIP —— 展开态是胶囊里那颗 badge，收纳态是整张圆牌。</summary>
+    private double BallCenterFromBottom() =>
+        (!_presenting && !_expanded && !_annotating) ? S(52) : S(70);
+
+    /// <summary>球心屏幕 Y（像素）。这是主栏位置的唯一真相：高度怎么变都由它反推窗口顶边，球自然不动。</summary>
+    private double _ballY;
+
+    /// <summary>把球心夹进工作区：主栏不能顶出屏幕上沿，球也不能沉到任务栏下面。</summary>
+    private double ClampBall(double ball, double hPx, double offPx)
     {
-        // 重建会改窗口高度，Avalonia 顺手挪窗就是"自己往上跳"。这里只在重建后放回一次，
-        // 不做持续的尺寸监听：那种监听会在拖动时把窗口拉回旧位置，反而变成一直抖。
-        var keep = IsVisible ? Position : (PixelPoint?)null;
+        var scr = RenderScaling;
+        if (Screens.Primary is not { } s) return ball;
+        var wa = s.WorkingArea;
+        var m = 4 * scr;
+        // 离底预留按"最靠下的那种状态"算（展开态球离底更远），这样收纳状态下摆到底，
+        // 点开时也不会因为空间不够把球往上顶一下。
+        var reserve = Math.Max(offPx, S(70) * scr);
+        var lowest = wa.Y + m + (hPx - offPx);
+        var highest = wa.Y + wa.Height - m - reserve;
+        return highest > lowest ? Math.Clamp(ball, lowest, highest) : ball;
+    }
+
+    /// <summary>按球心摆窗口。高度变化（内容长了、收展切换、天气刷新）时只挪窗口顶边，球心一动不动。</summary>
+    private void ApplyFromBall(double ballY = 0)
+    {
+        if (_presenting || _capsuleAnimating || _capsuleDragging) return;
+        var scr = RenderScaling;
+        var hPx = Bounds.Height * scr;
+        if (hPx <= 1) return;
+        var offPx = BallCenterFromBottom() * scr;
+        if (ballY > 0) _ballY = ballY;
+        var ball = _ballY > 0 ? _ballY : Position.Y + hPx - offPx;
+        ball = ClampBall(ball, hPx, offPx);
+        _ballY = ball;
+        var y = (int)Math.Round(ball - (hPx - offPx));
+        if (Position.Y != y) Position = new PixelPoint(Position.X, y);
+    }
+
+    private void Build(double anchorBallY = 0)
+    {
+        // 重建会改窗口高度；位置一律交给球心（ApplyFromBall）来定，不再"记住顶边再放回"
         void RestoreAfterBuild()
         {
-            if (keep is not { } k) return;
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!_capsuleDragging && Position != k) Position = k;
-            }, DispatcherPriority.Background);
+            if (_capsuleAnimating) return;
+            Dispatcher.UIThread.Post(() => ApplyFromBall(anchorBallY), DispatcherPriority.Background);
         }
 
         Ui.ShowCaptions = _cfg.CapsuleLabels;
@@ -294,9 +355,24 @@ public sealed class MainWindow : Window
             var button = CapsuleItemButton(def);
             if (button is null) continue;
             if (id is CapsuleCatalog.Select or CapsuleCatalog.Annotate or CapsuleCatalog.Eraser)
+            {
                 modes.Children.Add(button);
+                // 「形状选择」紧跟「选择」：画布上有图形时才出现，点它专门挑、拖图形
+                if (id == CapsuleCatalog.Select && _layer.ShapeCount > 0 && (_expanded || _annotating))
+                {
+                    var on = _layer.ShapeSelect;
+                    var shapeIcon = CapsuleIcons.SelectShape(19 * _cfg.Scale, StpTheme.Brush(on ? P.Accent : P.Text));
+                    var shapeCap = IconCap(shapeIcon, "形状选择", TapShapeSelect,
+                        accentWhenActive: true, active: on, caption: "形状");
+                    _shapeIcon = shapeIcon;
+                    _btnShape = shapeCap;
+                    modes.Children.Add(shapeCap);
+                }
+            }
             else
+            {
                 normal.Children.Add(button);
+            }
         }
 
         // 批注模式专属工具：随模式显隐，不进组件库
@@ -456,7 +532,6 @@ public sealed class MainWindow : Window
                 Children = { mark, word }
             }
         };
-        ToolTip.SetTip(face, $"SmartTeachPen {App.Version} · 点一下展开，按住可拖");
 
         face.PointerPressed += (_, e) => CapsulePress(e, face);
         face.PointerMoved += (_, e) => CapsuleMove(e);
@@ -494,7 +569,6 @@ public sealed class MainWindow : Window
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
-        ToolTip.SetTip(badge, $"SmartTeachPen {App.Version} · 按住拖动，点一下展开/收纳");
         // 指针一靠近轮廓就亮成主题色：告诉用户这颗球是可以抓的
         badge.PointerEntered += (_, _) => badge.BorderBrush = StpTheme.Brush(P.Accent);
         badge.PointerExited += (_, _) =>
@@ -553,7 +627,6 @@ public sealed class MainWindow : Window
             Cursor = new Cursor(StandardCursorType.Hand),
             Child = inner
         };
-        ToolTip.SetTip(border, tip);
 
         if (icon is Avalonia.Controls.Shapes.Path p)
             p.Stroke = active && accentWhenActive ? StpTheme.Brush(P.Accent) : normal;
@@ -650,14 +723,37 @@ public sealed class MainWindow : Window
     /// </summary>
     private void TapAnnotate()
     {
+        // 手上还挂着「画形状」的档就先切回笔：不清掉的话画布永远优先画形状，
+        // 批注按钮点了等于没反应（这是用户报的「选了形状切不了批注」）。
+        _layer.SetShapeKind(null);
         if (_annotating && _eraser)
         {
             _eraser = false;
             _layer.SetEraser(false);
+            _layer.SetShapeSelect(false);
             ApplyMode();
             ShowToolPanel("pen");
             KeepOnTop();
             ShowToast("笔模式：可以批注了");
+            return;
+        }
+        if (_annotating)
+        {
+            // 形状选择档里点「批注」= 回到笔：那一档只认图形、点空白不落笔，先退出来再给笔
+            if (_layer.ShapeSelect)
+            {
+                _layer.SetShapeSelect(false);
+                ApplyMode();
+                Build();
+                ShowToolPanel("pen");
+                KeepOnTop();
+                ShowToast("笔模式：可以批注了");
+                return;
+            }
+            // 批注中再点一次「批注」：面板收着就原样弹回来，弹着就收起来。
+            // 退出批注走 Esc 或「选择」，不再靠这个按钮，免得贴着笔改参数时误退。
+            ToggleTools();
+            KeepOnTop();
             return;
         }
         ToggleAnnotate();
@@ -666,12 +762,22 @@ public sealed class MainWindow : Window
     /// <summary>选择 = 鼠标模式：退出批注、关掉穿透，鼠标交回系统。</summary>
     private void SelectMode()
     {
+        // 画布上还有图形：主栏就保持展开，让「形状选择」这些按钮还在，随时能回去挑图形
+        if (_layer.ShapeCount > 0 && !_expanded)
+        {
+            _expanded = true;
+            _cfg.Expanded = true;
+            _cfg.Save();
+        }
         if (_annotating) ToggleAnnotate();
         if (_clickThrough) ToggleClickThrough();
         _eraser = false;
         // 画布也要真的退出橡皮，否则下次进批注还是擦不掉这个残留
         _layer.SetEraser(false);
-        ApplyMode();
+        _layer.SetShapeSelect(false);
+        // 退出「画形状」档，否则回到批注也只会继续画形状
+        _layer.SetShapeKind(null);
+        Build();
         KeepOnTop();
         ShowToast("鼠标模式：可以正常点选了");
     }
@@ -679,11 +785,14 @@ public sealed class MainWindow : Window
     /// <summary>点橡皮：没在批注就先开批注，然后弹「橡皮」面板（不是笔面板）；已经在批注就直接切橡皮。</summary>
     private void TapEraser()
     {
+        // 同批注：挂着画形状的档时先回到自由手，不然按下就被形状拖建抢走，橡皮根本擦不动
+        _layer.SetShapeKind(null);
         if (!_annotating)
         {
             ToggleAnnotate();
             _eraser = true;
             _layer.SetEraser(true);
+            _layer.SetShapeSelect(false);
             ApplyMode();
             ShowToolPanel("eraser");
             KeepOnTop();
@@ -694,10 +803,64 @@ public sealed class MainWindow : Window
         {
             _eraser = true;
             _layer.SetEraser(true);
+            _layer.SetShapeSelect(false);
             ApplyMode();
+            ShowToolPanel("eraser");
+            KeepOnTop();
+            return;
         }
-        ShowToolPanel("eraser");
+        // 已经是橡皮：点一次收回去，再点一次弹回来
+        ToggleTools();
         KeepOnTop();
+    }
+
+    /// <summary>
+    /// 点「形状选择」：进批注，但这一档不是要画，是专门挑 / 拖画布上已经画好的图形，
+    /// 点空白不会落笔。再点一次退出，回到正常批注笔。
+    /// </summary>
+    private void TapShapeSelect()
+    {
+        // 不管进还是退，形状面板一律先收掉：面板不能继续压在画布上挡手
+        CloseDrawKit();
+
+        if (_layer.ShapeSelect)
+        {
+            _layer.SetShapeSelect(false);
+            Build();
+            KeepOnTop();
+            ShowToast("退出形状选择：可以继续批注了");
+            return;
+        }
+
+        if (!_annotating) ToggleAnnotate();
+        _eraser = false;
+        _layer.SetEraser(false);
+        _layer.SetShapeKind(null);
+        _layer.SetShapeSelect(true);
+        // 形状选择不需要笔面板挡在画布上
+        StowTools();
+        Build();
+        KeepOnTop();
+        ShowToast("形状选择：点中图形直接拖，点空白不落笔");
+    }
+
+    /// <summary>把「形状·函数·尺规」面板彻底关掉（不是 Hide —— 关掉才会从屏幕上消失）。</summary>
+    private void CloseDrawKit()
+    {
+        var kit = _drawKit;
+        _drawKit = null;
+        if (kit is not null)
+        {
+            try
+            {
+                kit.Close();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("关闭形状面板失败", ex);
+            }
+        }
+        _layer.SetShapeKind(null);
     }
 
     private string WeatherTip()
@@ -723,11 +886,11 @@ public sealed class MainWindow : Window
             : $"{_cfg.WeatherCity} {w.Temp:0}° {w.Text} · {w.TMin:0}~{w.TMax:0}° · {w.Updated:HH:mm} 更新");
     }
 
-    /// <summary>按当前窗口真实尺寸把主栏夹回工作区，主栏变高后底部圆牌不会被挤出屏幕。</summary>
+    /// <summary>按当前窗口真实尺寸把主栏夹回工作区 —— 以球心为准，夹的是球，不是顶边。</summary>
     private void ClampOnScreen()
     {
-        // 拖动中一律不夹：手指在带着窗口走，任何自动挪位置都会变成"跳一下"
-        if (_capsuleDragging) return;
+        // 拖动中一律不夹：手指在带着窗口走，任何自动挪位置都会变成"跳一下"；动画中也不许插一脚
+        if (_capsuleDragging || _presenting || _capsuleAnimating) return;
         var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
         if (screen is null) return;
         // 尺寸还没量出来（刚重建那一瞬间 Bounds 是 0）就别夹，否则会把主栏甩到左上角
@@ -735,18 +898,19 @@ public sealed class MainWindow : Window
         var wa = screen.WorkingArea;
         var scale = RenderScaling <= 0 ? 1 : RenderScaling;
         var w = (int)(Bounds.Width * scale);
-        var h = (int)(Bounds.Height * scale);
-        // 留出边距，主栏任何地方都不许贴到屏幕边框
-        var gap = (int)(12 * scale);
+        var hPx = Bounds.Height * scale;
+        var offPx = BallCenterFromBottom() * scale;
+        // 留 4px 边距（以前 12px）：主栏能贴到屏幕边，但不至于完全看不见
+        var gap = (int)(4 * scale);
         var x = Math.Clamp(Position.X, wa.X + gap, Math.Max(wa.X + gap, wa.X + wa.Width - w - gap));
-        var y = Math.Clamp(Position.Y, wa.Y + gap, Math.Max(wa.Y + gap, wa.Y + wa.Height - h - gap));
-        if (x != Position.X || y != Position.Y)
-        {
-            Position = new PixelPoint(x, y);
-            _cfg.CapsuleX = x;
-            _cfg.CapsuleY = y;
-            _cfg.Save();
-        }
+        var ball = ClampBall(_ballY > 0 ? _ballY : Position.Y + hPx - offPx, hPx, offPx);
+        var y = (int)Math.Round(ball - (hPx - offPx));
+        if (x == Position.X && y == Position.Y && Math.Abs(ball - _ballY) < 0.5) return;
+        _ballY = ball;
+        Position = new PixelPoint(x, y);
+        _cfg.CapsuleX = x;
+        _cfg.CapsuleY = y;
+        _cfg.Save();
     }
 
     private void PlaceCapsule()
@@ -767,23 +931,168 @@ public sealed class MainWindow : Window
         else
         {
             x = wa.X + wa.Width - widthPx - (int)(20 * scale);
-            y = wa.Y + (int)(wa.Height * 0.22);
+            y = wa.Y + (int)(wa.Height * 0.34);
         }
 
         // 夹回可视区域，防止上次拔显示器/改分辨率后主栏丢在屏幕外
-        x = Math.Clamp(x, wa.X + (int)(12 * scale), Math.Max(wa.X + (int)(12 * scale), wa.X + wa.Width - widthPx - (int)(12 * scale)));
-        y = Math.Clamp(y, wa.Y + (int)(12 * scale), Math.Max(wa.Y + (int)(12 * scale), wa.Y + wa.Height - (int)(120 * scale)));
+        // 高度要按"实际窗口高"算，不能按固定 120：展开态有 400 多 DIP，会整条掉到屏幕下面
+        var hPx = Bounds.Height > 1 ? Bounds.Height * scale : (_expanded ? S(430) : S(84)) * scale;
+        var pad = (int)(4 * scale);
+        x = Math.Clamp(x, wa.X + pad, Math.Max(wa.X + pad, wa.X + wa.Width - widthPx - pad));
+        y = Math.Clamp(y, wa.Y + pad, Math.Max(wa.Y + pad, wa.Y + wa.Height - (int)hPx - pad));
         Position = new PixelPoint(x, y);
+        // 球心交给 ApplyFromBall 用"当前顶边 + 真实高度"推一次，之后高度再变也稳在这颗球上
+        _ballY = 0;
+        ApplyFromBall();
     }
 
     // ---------------- 行为 ----------------
 
     private void ToggleExpand()
     {
+        // 收紧主栏：贴着的形状面板 / 笔收纳栏一起收走，屏幕上不留浮层
+        if (_expanded) CloseDrawKit();
+        // 切换前先记住球心在屏幕上的位置：动画只让主栏长大 / 缩小，球是基准
+        var ball = IsVisible ? CurrentBallY() : 0;
         _expanded = !_expanded;
         _cfg.Expanded = _expanded;
         _cfg.Save();
+        AnimateCapsule(ball);
+    }
+
+    /// <summary>记住两种状态各自实测出来的自然高度，收展动画直接用它当目标，比现场测量可靠。</summary>
+    private double _expandedH;
+    private double _collapsedH;
+
+    private void RememberHeights()
+    {
+        if (_capsuleAnimating || _presenting || _annotating || Bounds.Height <= 1) return;
+        if (_expanded) _expandedH = Bounds.Height;
+        else _collapsedH = Bounds.Height;
+    }
+
+    /// <summary>当前球心（屏幕像素）。有基准值就用手上的，没有就按窗口反推。</summary>
+    private double CurrentBallY() =>
+        _ballY > 0
+            ? _ballY
+            : Position.Y + Bounds.Height * RenderScaling - BallCenterFromBottom() * RenderScaling;
+
+    private DispatcherTimer? _capsuleAnim;
+    private bool _capsuleAnimating;
+    private Border? _capsuleShell;
+    private Control? _capsuleShellLeaf;
+    private static readonly bool _dbgAnim = Environment.GetEnvironmentVariable("STP_ANIM_TRACE") is { Length: > 0 };
+
+    /// <summary>
+    /// 展开 / 收纳的补间。窗口矩形一次性落到目标尺寸并钉在球心上，之后全程不动；
+    /// 只有内容外面那层裁切壳的高度在变（球上方往上露出来 / 缩回球里），
+    /// 所以任何一帧都不会出现"位置和实际高度对不上"的抖动。190ms，三次缓出。
+    /// </summary>
+    private void AnimateCapsule(double anchorBallY)
+    {
+        _capsuleAnim?.Stop();
+        _capsuleAnim = null;
+        _capsuleAnimating = false;
+        EndShell();
+
+        var scr = RenderScaling;
+        var startDip = Bounds.Height;
+        if (anchorBallY <= 0 || startDip <= 0)
+        {
+            SizeToContent = SizeToContent.Height;
+            Build(anchorBallY: anchorBallY);
+            return;
+        }
+
+        // 先换成目标状态的内容，窗口还按旧高度撑着，量出目标高
+        _capsuleAnimating = true;
+        SizeToContent = SizeToContent.Manual;
+        Height = startDip;
+        var startCx = Position.X + Bounds.Width * scr / 2;
         Build();
+
+        var endW = Width;
+        if (!double.IsNaN(endW) && endW > 0) Width = endW;   // 宽度一步到位，水平中心保持不动
+
+        // 目标状态的高度：优先用实测记忆值，没记过才现场量
+        var targetDip = _expanded ? _expandedH : _collapsedH;
+        if (targetDip <= 1) targetDip = MeasureCapsule();
+        if (targetDip <= 1)
+        {
+            Log.Info($"收展动画跳过：目标高 {targetDip:0}");
+            _capsuleAnimating = false;
+            SizeToContent = SizeToContent.Height;
+            Build(anchorBallY: anchorBallY);
+            return;
+        }
+
+        var offDip = BallCenterFromBottom();
+        var from = anchorBallY;
+        // 展开后整条不能顶出屏幕：空间不够时球心目标值夹在工作区里，然后在 190ms 里平缓挪过去
+        var target = ClampBall(from, targetDip * scr, offDip * scr);
+        var start = startDip;
+        var end = targetDip;
+        var wPx = (double.IsNaN(endW) || endW <= 0 ? Math.Max(1, Bounds.Width) : endW) * scr;
+        var t = 0.0;
+
+        _capsuleAnim = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        Log.Info($"收展动画开始：{start:0}→{end:0} · 球心 {from:0}→{target:0} · 展开={_expanded}");
+        _capsuleAnim.Tick += (_, _) =>
+        {
+            t = Math.Min(1, t + 16.0 / 190.0);
+            var e = 1 - Math.Pow(1 - t, 3);
+            var h = start + (end - start) * e;
+            var ball = from + (target - from) * e;
+            Height = h;
+            UpdateLayout();                       // 高度这一帧就落到窗口上，位置才不会拿旧高度算偏
+            var hReal = Bounds.Height > 1 ? Bounds.Height : h;
+            _ballY = ball;
+            if (!_capsuleDragging)
+                Position = new PixelPoint(
+                    (int)Math.Round(startCx - wPx / 2),
+                    (int)Math.Round(ball - (hReal * scr - offDip * scr)));
+            if (_dbgAnim)
+                Log.Info($"动画帧 t={t:0.00} 高={Height:0} 顶={Position.Y} 底={Position.Y + Bounds.Height * scr:0} 球心={_ballY:0}");
+            if (t < 1) return;
+            _capsuleAnim?.Stop();
+            _capsuleAnim = null;
+            _capsuleAnimating = false;
+            _ballY = target;
+            SizeToContent = SizeToContent.Height;
+            Log.Info($"收展动画结束：高 {Height:0} · 顶 {Position.Y} · 球心 {_ballY:0} · 展开={_expanded}");
+            Dispatcher.UIThread.Post(() => ApplyFromBall(target), DispatcherPriority.Background);
+            DispatcherTimer.RunOnce(() => ApplyFromBall(target), TimeSpan.FromMilliseconds(120));
+        };
+        _capsuleAnim.Start();
+    }
+
+    /// <summary>拆掉动画用的裁切壳，把内容还原成真正的根，SizeToContent 才能重新接管高度。</summary>
+    private void EndShell()
+    {
+        if (_capsuleShell is null) return;
+        var leaf = _capsuleShellLeaf;
+        _capsuleShell.Child = null;
+        _capsuleShell = null;
+        _capsuleShellLeaf = null;
+        if (leaf is not null) Content = leaf;
+    }
+
+    /// <summary>量新内容想要多高（按目标宽度量，不受当前窗口高度约束）。</summary>
+    private double MeasureCapsule()
+    {
+        if (Content is not Control c) return 0;
+        var w = double.IsNaN(Width) || Width <= 0 ? Bounds.Width : Width;
+        c.InvalidateMeasure();
+        c.Measure(new Size(Math.Max(1, w), double.PositiveInfinity));
+        var h = c.DesiredSize.Height;
+        if (h <= 1)
+        {
+            // 有些控件（自绘面板）不报 DesiredSize，退一步按不约束高度量一遍
+            c.InvalidateMeasure();
+            c.Measure(Size.Infinity);
+            h = c.DesiredSize.Height;
+        }
+        return Math.Ceiling(h);
     }
 
     private void ToggleTheme()
@@ -819,6 +1128,8 @@ public sealed class MainWindow : Window
         {
             _annotating = true;
             _layer.SetClickThrough(false);
+            // 形状选择是独立一档，进批注一律回到能落笔的笔状态
+            _layer.SetShapeSelect(false);
             _layer.Enter();
             // 画布是本轮状态的真身：进批注时把橡皮同步过去，别让它还停在上一轮的橡皮上
             _layer.SetEraser(_eraser);
@@ -851,7 +1162,7 @@ public sealed class MainWindow : Window
                 _lpFired = true;
                 Log.Info("主栏长按 → 菜单");
                 ShowCapsuleMenu();
-            }, TimeSpan.FromMilliseconds(480));
+            }, TimeSpan.FromMilliseconds(700));
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
 
         root.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
@@ -929,7 +1240,7 @@ public sealed class MainWindow : Window
 
         if (!_capsuleMoved)
         {
-            var threshold = _capsuleTouch ? 12 : 5;
+            var threshold = _capsuleTouch ? 8 : 3;
             if (Math.Abs(dx) < threshold && Math.Abs(dy) < threshold) return;
             _capsuleMoved = true;
             Log.Info($"主栏开拖：屏幕位移 {dx},{dy} → 目标 {_pressPos.X + dx},{_pressPos.Y + dy}");
@@ -958,20 +1269,22 @@ public sealed class MainWindow : Window
         var x = aim.X;
         var y = aim.Y;
 
-        // 类型化拖动：跟着手指走，但任何地方都不许出工作区、不贴边框
+        // 跟着手指走，只保证整条留在工作区里；边距只留 4px（以前 12px，手感像"贴不到边"）
         var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
         if (screen is not null)
         {
             var wa = screen.WorkingArea;
-            var gap = (int)(12 * scale);
+            var gap = (int)(4 * scale);
             var w = (int)(Bounds.Width * scale);
             var h = (int)(Bounds.Height * scale);
             x = Math.Clamp(x, wa.X + gap, Math.Max(wa.X + gap, wa.X + wa.Width - w - gap));
             y = Math.Clamp(y, wa.Y + gap, Math.Max(wa.Y + gap, wa.Y + wa.Height - h - gap));
         }
 
+        // 累加基准记「没被夹的原始目标」：手指拖到屏幕边缘把窗口顶住之后，
+        // 再往回拖能立刻跟手，不用先把被夹掉的那段位移补回来——以前就是这里让人觉得"拖不动 / 只能拖一段"。
+        _dbgTarget = aim;
         var target = new PixelPoint(x, y);
-        _dbgTarget = target;
         if (target != Position) Position = target;
     }
 
@@ -983,7 +1296,11 @@ public sealed class MainWindow : Window
         if (_lpFired) { _lpFired = false; return; }
         var clicked = !_capsuleMoved;
         _capsuleMoved = false;
-        ClampOnScreen();   // 松手才夹一次，保证不会停在屏幕外或贴着边框
+        // 先把「球心」同步到这次拖到的位置，再夹一次 ——
+        // 以前顺序反了：ClampOnScreen 用的是拖动前的旧球心，于是横向能拖、纵向一松手就被拉回原位。
+        _ballY = Position.Y + Bounds.Height * RenderScaling - BallCenterFromBottom() * RenderScaling;
+        ClampOnScreen();   // 松手才夹一次，保证不会停在屏幕外
+        _ballY = Position.Y + Bounds.Height * RenderScaling - BallCenterFromBottom() * RenderScaling;
         _cfg.CapsuleX = Position.X;
         _cfg.CapsuleY = Position.Y;
         _cfg.Save();
@@ -996,6 +1313,29 @@ public sealed class MainWindow : Window
 
     /// <summary>调试用：--eraser-panel 直接进批注并弹橡皮面板。</summary>
     public void EraserPanelDebug() => TapEraser();
+
+    /// <summary>调试用：--drawkit 直接进批注并弹「形状 · 函数 · 尺规」面板（截图核对缩略图用）。</summary>
+    public void DrawKitDebug()
+    {
+        if (!_annotating) ToggleAnnotate();
+        ToggleDrawKit();
+    }
+
+    /// <summary>调试用：--shape-select 直接进形状选择档（截图核对主栏那颗按钮用）。</summary>
+    public void ShapeSelectDebug()
+    {
+        // 先塞一个形状，主栏才会长出「形状选择」这一颗
+        var layer = _layer;
+        layer.AddShape(new ShapeObj
+        {
+            Kind = ShapeKind.Rect,
+            A = new Point(400, 300),
+            B = new Point(700, 480),
+            Stroke = Color.Parse("#FF3B30"),
+            Width = 4
+        });
+        TapShapeSelect();
+    }
 
     /// <summary>调试用：--drag-test 在程序里模拟一次拖动，逐步核对窗口有没有被别的逻辑拽回去。</summary>
     public async void DragSelfTest()
@@ -1224,6 +1564,14 @@ public sealed class MainWindow : Window
             else if (_eraserIcon is Avalonia.Controls.Shapes.Path ep)
                 ep.Stroke = StpTheme.Brush(_eraser ? P.Accent : P.Text);
         }
+
+        if (_btnShape is Border shapeCap)
+        {
+            var on = _layer.ShapeSelect;
+            shapeCap.Background = on ? StpTheme.Brush(P.AccentSoft) : Brushes.Transparent;
+            if (_shapeIcon is Avalonia.Controls.Shapes.Path sp)
+                sp.Stroke = StpTheme.Brush(on ? P.Accent : P.Text);
+        }
         KeepOnTop();
         // 内容块显隐后高度变了，主栏要重新夹回工作区，别让底部圆牌伸出屏幕
         Dispatcher.UIThread.Post(ClampOnScreen, DispatcherPriority.Loaded);
@@ -1238,15 +1586,17 @@ public sealed class MainWindow : Window
     {
         try
         {
-            if (_tools is not null && _tools.IsVisible)
+            var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+            var scaling = screen?.Scaling ?? 1;
+            if (_tools is not null)
             {
+                // 原来被「落笔自动收回」藏起来的那个就地复用，不重建、不闪一下
                 _tools.SetMode(mode);
+                _tools.ShowBeside(Position, S(92) * scaling, scaling);
                 return;
             }
             _tools = new ToolPopupWindow(_cfg, mode, () => _layer.Clear());
             _tools.Closed += (_, _) => _tools = null;
-            var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
-            var scaling = screen?.Scaling ?? 1;
             _tools.ShowBeside(Position, S(92) * scaling, scaling);
         }
         catch (Exception ex)
@@ -1256,13 +1606,51 @@ public sealed class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// 把贴主栏的浮层收回主栏：笔·橡皮收纳栏、以及「形状·函数·尺规」面板都算。
+    /// 只 Hide 不 Close，下次点按钮原样弹回同一块面板，已经调好的笔类型/颜色/tab 都还在。
+    /// 绘制时浮层不挡手，就是靠这里。
+    /// </summary>
+    private void StowTools()
+    {
+        var toolsOpen = _tools is { IsVisible: true };
+        var kitOpen = _drawKit is { IsVisible: true };
+        if (!toolsOpen && !kitOpen) return;
+        // 放到指针事件处理完之后再收：落笔那一帧动别的窗口会把 pointer capture 搞乱，笔迹会断
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_tools is { IsVisible: true })
+            {
+                try
+                {
+                    _tools.Hide();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("收纳栏收回失败", ex);
+                }
+            }
+            // 形状面板同理：画的时候让开，别挡住画布
+            if (_drawKit is { IsVisible: true })
+            {
+                try
+                {
+                    _drawKit.Hide();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("形状面板收回失败", ex);
+                }
+            }
+        }, DispatcherPriority.Background);
+    }
+
     /// <summary>笔按钮：面板开着就收起来，关着就按当前模式弹出来。</summary>
     private void ToggleTools()
     {
-        if (_tools is not null && _tools.IsVisible)
+        if (_tools is { IsVisible: true })
         {
-            _tools.Close();
-            _tools = null;
+            StowTools();
             return;
         }
         ShowToolPanel(_eraser ? "eraser" : "pen");
@@ -1287,14 +1675,21 @@ public sealed class MainWindow : Window
             _tools.Close();
             _tools = null;
         }
+        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        var scaling = screen?.Scaling ?? 1;
+        if (_drawKit is not null)
+        {
+            // 刚才绘制时自动收回的那块：就地弹回来，当前 tab、函数表达式都还在
+            _drawKit.ShowBeside(Position, S(92) * scaling, scaling);
+            Build();
+            return;
+        }
         _drawKit = new DrawKitWindow(_layer, _cfg, Snip, Freeze, ToggleClickThrough, ToggleExpand);
         _drawKit.Closed += (_, _) =>
         {
             _drawKit = null;
             _layer.SetShapeKind(null);
         };
-        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
-        var scaling = screen?.Scaling ?? 1;
         _drawKit.ShowBeside(Position, S(92) * scaling, scaling);
         Build();
     }
@@ -1407,32 +1802,48 @@ public sealed class MainWindow : Window
         }
     }
 
-    /// <summary>点名：一点就出。浮窗渠道弹大卡片当场抽；STI 渠道直接把名字推到顶栏那一条。</summary>
+    /// <summary>点名：一点就出。浮窗 = 弹大卡片；STI = 推到顶栏那一条；两者都要 = 同一个人两边一起出。</summary>
     public void OpenRollCall(bool demo = false)
     {
-        // STI 渠道：不占屏幕中间，点一下就抽一位推顶栏；顶栏不在线才回落浮窗
-        if (!demo && string.Equals(_cfg.RollCallChannel, "sti", StringComparison.OrdinalIgnoreCase))
+        var channel = (_cfg.RollCallChannel ?? "overlay").Trim().ToLowerInvariant();
+        var wantSti = !demo && channel is "sti" or "both";
+        var wantOverlay = demo || channel != "sti";
+        string? preset = null;
+
+        // 刚开机那一小会儿 STI 顶栏还没建出来：先等几拍再抽，别把「两者都要」降级成只剩浮窗
+        if (wantSti && !RollCallBridge.Ready && _stiWait < 10)
+        {
+            _stiWait++;
+            DispatcherTimer.RunOnce(() => OpenRollCall(demo), TimeSpan.FromMilliseconds(280));
+            return;
+        }
+        _stiWait = 0;
+
+        if (wantSti)
         {
             App.RollNames.EnsureLoaded(_cfg.RollCallListPath);
-            if (App.RollNames.All.Count == 0)
+            if (App.RollNames.All.Count == 0) { ShowToast("还没导入名单"); return; }
+            preset = App.RollNames.Pick(_cfg.RollCallNoRepeat);
+            if (preset is null) { ShowToast("这一轮已经抽完了"); return; }
+
+            if (RollCallBridge.Push("点名", preset, "\uE716", _cfg.RollCallSeconds <= 0 ? 6 : _cfg.RollCallSeconds))
             {
-                ShowToast("还没导入名单");
-                return;
+                if (_cfg.TtsEnabled) Tts.Speak($"{_cfg.TtsPrefix}{preset}{_cfg.TtsSuffix}", (int)_cfg.TtsRate, _cfg.TtsVoice);
+                Log.Info($"点名（STI 顶栏）：{preset}（{App.RollNames.Used.Count}/{App.RollNames.All.Count}）");
+                if (!wantOverlay)
+                {
+                    if (_cfg.EmphasisEffect) ScreenRipple.Play();
+                    return;
+                }
             }
-            var name = App.RollNames.Pick(_cfg.RollCallNoRepeat);
-            if (name is null)
+            else
             {
-                ShowToast("这一轮已经抽完了");
-                return;
+                // 顶栏真推不出去：人已经抽好了，就用同一个名字走浮窗，别再抽第二次
+                if (!wantOverlay) { ShowToast("STI 顶栏没在，已改用浮窗"); wantOverlay = true; }
             }
-            if (RollCallBridge.Push("点名", name, "\uE716", 6))
-            {
-                if (_cfg.TtsEnabled) Tts.Speak($"{_cfg.TtsPrefix}{name}{_cfg.TtsSuffix}", (int)_cfg.TtsRate, _cfg.TtsVoice);
-                Log.Info($"点名（STI 顶栏）：{name}（{App.RollNames.Used.Count}/{App.RollNames.All.Count}）");
-                return;
-            }
-            ShowToast("STI 顶栏没在，已改用浮窗");
         }
+
+        if (!wantOverlay) return;
 
         if (_roll is { IsVisible: true })
         {
@@ -1441,8 +1852,10 @@ public sealed class MainWindow : Window
         }
         _roll = new RollCallOverlay(_cfg, demo
             ? new[] { "王沐辰", "李思源", "张一诺", "陈嘉禾", "周予安", "吴知远", "郑清越", "孙悦然" }
-            : null);
+            : null, preset);
         _roll.Closed += (_, _) => _roll = null;
+        // 先放特效，再抬浮窗：后 Show 的窗口在置顶组里更靠上，名字不会被波纹糊住
+        if (_cfg.EmphasisEffect) ScreenRipple.Play();
         _roll.Show();
         KeepOnTop();
     }

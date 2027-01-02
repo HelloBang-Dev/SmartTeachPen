@@ -1,0 +1,20 @@
+{
+  "name": "液态玻璃",
+  "accent": "#2EC4A6",
+  "dark": false,
+  "glass": {
+    "radius": 30,
+    "sheen": 0.75,
+    "tintTopLight": "#FAFFFFFF",
+    "tintBottomLight": "#F0FFFFFF",
+    "tintTopDark": "#F21C1C20",
+    "tintBottomDark": "#E01A1A1E",
+    "edgeLightStart": "#F2FFFFFF",
+    "edgeLightMid": "#4DFFFFFF",
+    "edgeLightEnd": "#99FFFFFF",
+    "edgeDarkStart": "#59FFFFFF",
+    "edgeDarkMid": "#1AFFFFFF",
+    "edgeDarkEnd": "#33FFFFFF",
+    "sheenLight": "#80FFFFFF"
+  }
+}

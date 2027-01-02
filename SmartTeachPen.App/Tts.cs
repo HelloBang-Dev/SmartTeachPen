@@ -19,7 +19,7 @@ public static class Tts
         catch { return "sapi"; }
     }
 
-    public static void Speak(string text, int rate = 0, string voice = "", string engine = "")
+    public static void Speak(string text, int rate = 0, string voice = "", string engine = "", int volume = -1)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
 
@@ -37,12 +37,12 @@ public static class Tts
                 if (await EdgeTts.SpeakAsync(text, voice, rate)) return;
                 // 断网 / 接口抽风：退回系统语音，别让人点完一句不响
                 Log.Warn("Edge 语音没合成出来，改用系统语音播这句");
-                SpeakSapi(text, rate, voice);
+                SpeakSapi(text, rate, voice, volume);
             });
             return;
         }
 
-        SpeakSapi(text, rate, voice);
+        SpeakSapi(text, rate, voice, volume);
     }
 
     /// <summary>
@@ -72,7 +72,7 @@ public static class Tts
         });
     }
 
-    private static void SpeakSapi(string text, int rate, string voice)
+    private static void SpeakSapi(string text, int rate, string voice, int volume = -1)
     {
         Task.Run(() =>
         {
@@ -91,6 +91,7 @@ public static class Tts
                         TrySwitch(voice);
 
                     _voice.Rate = Math.Clamp(rate, -10, 10);
+                    if (volume >= 0) _voice.Volume = Math.Clamp(volume, 0, 100);
                     _voice.Speak(text, 1); // 1 = 异步，不阻塞
                 }
             }

@@ -161,5 +161,13 @@ internal static class NativeMethods
         var next = on ? ex | WsExTransparent | WsExLayered : ex & ~WsExTransparent;
         if (next != ex) SetWindowLong(hwnd, GwlExStyle, next);
     }
+
+    /// <summary>只开点击穿透，不动 WS_EX_LAYERED：瞬时特效窗用这个，免得整窗脱离普通绘制。</summary>
+    public static void SetTransparentOnly(IntPtr hwnd, bool on)
+    {
+        var ex = GetWindowLong(hwnd, GwlExStyle);
+        var next = on ? ex | WsExTransparent : ex & ~WsExTransparent;
+        if (next != ex) SetWindowLong(hwnd, GwlExStyle, next);
+    }
 }
 

@@ -29,6 +29,11 @@ public static class StpDialog
         => await Show(owner, title, body, primary, null).ConfigureAwait(true);
 
     private static async Task<bool> Show(Window owner, string title, Control body, string primary, string? secondary)
+        => await Show(owner, title, body, primary, secondary, 548).ConfigureAwait(true);
+
+    /// <summary>带自定义正文的对话框：确定返回 true。centerScreen 用于别贴着屏幕边缘的浮条窗口。</summary>
+    public static async Task<bool> Show(Window owner, string title, Control body, string primary, string? secondary,
+        double width, bool centerScreen = false)
     {
         var p = StpTheme.Current;
         var result = false;
@@ -37,11 +42,11 @@ public static class StpDialog
         var win = new Window
         {
             Title = title,
-            Width = 548,
+            Width = width,
             SizeToContent = SizeToContent.Height,
             CanResize = false,
             ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            WindowStartupLocation = centerScreen ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
             Background = StpTheme.Brush(p.Surface),
             Icon = AppIcons.Window,
             RequestedThemeVariant = p.Dark ? ThemeVariant.Dark : ThemeVariant.Light

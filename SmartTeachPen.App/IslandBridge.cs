@@ -104,4 +104,34 @@ public static class IslandBridge
     }
 
     public static void Set(string key, JsonNode? value) => Edit(cfg => cfg[key] = value);
+
+    /// <summary>
+    /// 把主程序的主题色推给 STI 插件（进程内插件，主程序不引用它的工程，只能走反射）。
+    /// STI 的顶栏提醒进度线、图标底、提醒强调波纹都用 StiAccent，同步之后
+    /// 主栏 / 点名浮窗 / 点名波纹 / STI 顶栏 / STI 提醒波纹是同一个颜色。
+    /// </summary>
+    public static void SyncAccent()
+    {
+        try
+        {
+            var color = StpTheme.Parse(App.Settings.Accent, Avalonia.Media.Color.Parse("#4C8DFF"));
+            foreach (var p in App.Plugins.Plugins)
+            {
+                var inst = p.Instance;
+                if (inst is null) continue;
+                var t = inst.GetType().Assembly.GetType("SmartTeachIsland.StiAccent");
+                if (t?.GetProperty("Value", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) is not { } prop)
+                    continue;
+                prop.SetValue(null, color);
+                if (!_logged)
+                {
+                    _logged = true;
+                    Log.Info($"STI 主题色已同步：{App.Settings.Accent}");
+                }
+            }
+        }
+        catch (Exception ex) { Log.Error("同步 STI 主题色失败", ex); }
+    }
+
+    private static bool _logged;
 }

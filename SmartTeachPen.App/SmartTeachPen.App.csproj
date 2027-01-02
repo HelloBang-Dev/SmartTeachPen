@@ -12,7 +12,7 @@
     <ApplicationIcon>Assets\AppLogo.ico</ApplicationIcon>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <Version>1.1.1</Version>
-    <InformationalVersion>1.1.01BETA</InformationalVersion>
+    <InformationalVersion>1.1.01 Preview</InformationalVersion>
     <Product>SmartTeachPen</Product>
     <Company>HelloBang-Dev</Company>
     <AssemblyTitle>SmartTeachPen</AssemblyTitle>

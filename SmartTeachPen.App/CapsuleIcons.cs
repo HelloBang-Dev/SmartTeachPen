@@ -44,6 +44,12 @@ public static class CapsuleIcons
         return grid;
     }
 
+    /// <summary>形状选择：一个选中的方框 + 右下角一支指针，表示「去点画布上的图形」。</summary>
+    public static Control SelectShape(double size, IBrush brush) => Make(
+        "M 2.6,3.4 H 13.4 V 10.6 H 2.6 Z " +
+        "M 7.2,9.6 L 17.4,14.2 L 12.8,15.4 L 10.8,20.2 Z",
+        size, brush);
+
     private static Control Make(string data, double size, IBrush brush) => new Avalonia.Controls.Shapes.Path
     {
         Data = Geometry.Parse(data),

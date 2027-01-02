@@ -64,6 +64,15 @@ public sealed class InkSurface : Control
     /// <summary>滚轮调粗细后通知外面（好让主栏/气泡同步）。</summary>
     public event Action<double>? PenWidthChanged;
 
+    /// <summary>画布被按下（落笔 / 点一下 / 右键擦）时通知宿端，用来把笔·橡皮收纳栏收回主栏。</summary>
+    public event Action? Pressed;
+
+    /// <summary>
+    /// 形状选择模式：画布上只认图形，点空白不落笔。
+    /// 主栏那颗「形状选择」按下去就是进这个模式，专用来挑、拖画好的形状。
+    /// </summary>
+    public bool ShapeSelectOnly { get; set; }
+
     /// <summary>尺规吸附：给一个画布坐标，返回吸附后的坐标（null = 不吸附）。</summary>
     public Func<Point, Point?>? Snap { get; set; }
 
@@ -100,7 +109,13 @@ public sealed class InkSurface : Control
 
     public void Undo()
     {
-        if (_history.Count == 0) return;
+        // 清屏时一起清掉的整批图形，跟着这一次撤销一起回来
+        var shapesBack = Shapes?.RestoreCleared() == true;
+        if (_history.Count == 0)
+        {
+            if (shapesBack) InvalidateVisual();
+            return;
+        }
         _redo.Push(_strokes.ToList());
         var prev = _history.Pop();
         _strokes.Clear();
@@ -124,9 +139,11 @@ public sealed class InkSurface : Control
 
     public void Clear()
     {
-        if (_strokes.Count == 0) return;
-        PushHistory();
+        var hadInk = _strokes.Count > 0;
+        if (hadInk) PushHistory();
         _strokes.Clear();
+        // 清屏把图形也一起清掉（以前只清笔画，形状还在画布上）
+        Shapes?.Clear();
         InvalidateVisual();
     }
 
@@ -252,6 +269,10 @@ public sealed class InkSurface : Control
 
         if (!right && !Ui.IsPress(e, this)) return;
 
+        // 手一落下（不管是要写还是要擦、还是只点一下），先把笔·橡皮收纳栏收回主栏，
+        // 浮层不挡笔迹；想再改笔就点一下主栏上亮着的那个按钮。
+        Pressed?.Invoke();
+
         // 面积手掌擦：手掌压在屏上是一片触点，不是单点。
         // 认出是手掌就用这块凸包当橡皮，而且不落笔。
         if (e.Pointer.Type == PointerType.Touch)
@@ -269,6 +290,18 @@ public sealed class InkSurface : Control
             e.Pointer.Capture(this);
             return;
         }
+        // 橡皮最优先：就算手上还挂着「画形状」的档，点了橡皮也要能直接擦，
+        // 不能被下面的形状拖建抢走按下事件（这正是之前「选了形状就切不了橡皮」的原因）。
+        // 面积擦同时管笔画和形状。
+        if (_eraser || _tempErase)
+        {
+            PushHistory();
+            _drawing = true;
+            e.Pointer.Capture(this);
+            EraseAt(e.GetPosition(this));
+            return;
+        }
+
         if (Shapes is not null && Shapes.TryPress(e.GetPosition(this)))
         {
             _shaping = true;
@@ -276,16 +309,13 @@ public sealed class InkSurface : Control
             return;
         }
 
+        // 形状选择模式：点到空白什么都不画，只认画布上的图形
+        if (ShapeSelectOnly) return;
+
         PushHistory();
         _drawing = true;
         e.Pointer.Capture(this);
         var p = ApplySnap(e.GetPosition(this));
-
-        if (_eraser || _tempErase)
-        {
-            EraseAt(e.GetPosition(this));
-            return;
-        }
 
         var style = PenStyle();
         var color = StpTheme.Parse(_cfg.PenColor, Color.Parse("#FFFF3B30"));
@@ -417,10 +447,13 @@ public sealed class InkSurface : Control
         e.Handled = true;
     }
 
-    /// <summary>圆形面积擦：擦掉落在圆里的那一段笔画，不是整笔消失。</summary>
+    /// <summary>圆形面积擦：擦掉落在圆里的那一段笔画，不是整笔消失；压到的图形整块删掉。</summary>
     private void EraseAt(Point p)
     {
         var r = _cfg.EraserRadius;
+
+        // 图形一起擦：形状没法切段，橡皮圆压到就整块没
+        var shapesGone = Shapes?.EraseAt(p, r) == true;
 
         // 包围盒快筛：离橡皮圆还远的笔画直接跳过，不再逐点算距离（以前一拖就卡在这）
         var changed = false;
@@ -442,7 +475,11 @@ public sealed class InkSurface : Control
             next.AddRange(SplitStroke(s, q => In(s, q)));
         }
 
-        if (!changed) return;
+        if (!changed)
+        {
+            if (shapesGone) InvalidateVisual();
+            return;
+        }
         _strokes.Clear();
         _strokes.AddRange(next);
         InvalidateVisual();
@@ -755,9 +792,16 @@ public sealed class InkSurface : Control
         // 每笔一条合并路径，不再逐线段 DrawLine：几百笔板书重绘也不掉帧
         foreach (var s in _strokes) DrawStroke(context, s);
 
+        // 橡皮光标：米白实心 + 略深一圈边，白板 / 深色底上都看得见（以前透明填充白边，白板上等于没画）
         if (_eraser && _pointer is { } c)
-            context.DrawEllipse(null, new Pen(StpTheme.Brush(StpTheme.Current.TextMuted), 1.5),
-                c, _cfg.EraserRadius, _cfg.EraserRadius);
+        {
+            var cream = StpTheme.Brush(Color.FromArgb(196, 247, 240, 219));
+            var creamRim = StpTheme.Brush(Color.FromArgb(235, 197, 184, 152));
+            context.DrawEllipse(cream, new Pen(creamRim, 1.6), c, _cfg.EraserRadius, _cfg.EraserRadius);
+            // 圆心一点暖白，拖大面积擦的时候能盯住擦到哪一格
+            context.DrawEllipse(StpTheme.Brush(Color.FromArgb(150, 255, 255, 255)), null,
+                c, _cfg.EraserRadius * 0.28, _cfg.EraserRadius * 0.28);
+        }
 
         // 手掌擦时把当前手掌盖住的区域描出来，手一动就跟手，能看清擦到哪了
         if (_palmErasing && _palmHull.Count >= 3)

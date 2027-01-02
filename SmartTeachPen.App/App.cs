@@ -44,8 +44,8 @@ public sealed class App : Application
         }
     }
 
-    /// <summary>对外显示的版本号（预览版带 BETA 后缀，更新页/关于页/开启动画/提示弹窗统一用它）。</summary>
-    public const string VersionTag = "1.1.01BETA";
+    /// <summary>对外显示的版本号（预览版带 Preview 后缀，更新页/关于页/开启动画/提示弹窗统一用它）。</summary>
+    public const string VersionTag = "1.1.01 Preview";
 
     /// <summary>版本代号。</summary>
     public const string VersionName = "普奇罗米·琳达 Puchi Romi Linda";
@@ -132,7 +132,8 @@ public sealed class App : Application
 
             // 首次启动：应用主体（胶囊 / 托盘 / 批注 / 插件 / 天气）全部不启动，屏幕上只露出向导。
             // 向导走完后重启整个进程，重启后才是带全部功能的正常 SmartTeachPen。
-            if (!Settings.OobeDone)
+            // --no-oobe 只给调试用：跳过向导判定、不改配置，方便单独看某个窗口的造型
+            if (!Settings.OobeDone && !Environment.GetCommandLineArgs().Any(a => a.Equals("--no-oobe", StringComparison.OrdinalIgnoreCase)))
             {
                 _oobe = new OobeWindow(Settings, OobeStartPage());
                 _oobe.Closed += (_, _) =>
@@ -158,11 +159,15 @@ public sealed class App : Application
 
             _activateThread.Start();
 
-            // 预览版提示：这张弹窗没点过（或换了个版本号）就先弹，确认/关闭后记下来再重启进程。
-            // 版式照 ClassIsland 的「欢迎使用 xx Preview」，无最小化/最大化，只有右上一个入口和「我已知晓」。
+            // 「预览版告知」：每次开启应用都先弹这一张（不再按版本号只记一次）。
+            // 点「我已知晓」或右上角关闭 → 记一笔并重启，这一轮重启带 --skip-beta，直接进主栏，
+            // 不会自己又弹一次；除此之外的任何重启（设置里重启、托盘重启、向导走完）都不带这个标记，
+            // 起来照样先弹一次，符合「只要应用开启就要先弹」。
             // --beta 是调试开关：强制弹一次，关掉后不写配置、不重启（截图用，绝不能污染用户配置）。
-            var forceBeta = Environment.GetCommandLineArgs().Any(a => a.Equals("--beta", StringComparison.OrdinalIgnoreCase));
-            if (forceBeta || !string.Equals(Settings.BetaNoticeAccepted, VersionTag, StringComparison.Ordinal))
+            var argv = Environment.GetCommandLineArgs();
+            var forceBeta = argv.Any(a => a.Equals("--beta", StringComparison.OrdinalIgnoreCase));
+            var skipBeta = argv.Any(a => a.Equals("--skip-beta", StringComparison.OrdinalIgnoreCase));
+            if (forceBeta || !skipBeta)
             {
                 var beta = new BetaNoticeWindow();
                 beta.Closed += (_, _) =>
@@ -175,8 +180,8 @@ public sealed class App : Application
                     }
                     Settings.BetaNoticeAccepted = VersionTag;
                     try { Settings.Save(); } catch { }
-                    Log.Info($"预览版提示已确认（{VersionTag}），重启后正常启动");
-                    RestartApp();
+                    Log.Info($"预览版提示已确认（{VersionTag}），重启后进主栏");
+                    RestartApp(skipBeta: true);
                 };
                 desktop.MainWindow = beta;
                 beta.Show();
@@ -238,6 +243,9 @@ public sealed class App : Application
             // 提醒常用句提前合成进缓存：上课提醒响的时候不用等网络
             Tts.WarmReminders();
 
+            // 统一提醒接口的配置要先在位：插件加载时会往里登记自己的提供方
+            Reminders.Instance.Load();
+
             // 「开机时自动检查更新」：启动 6 秒后静默查一次，结果和时间写回配置（更新页就看这份）
             if (Settings.CheckUpdateOnStart)
                 DispatcherTimer.RunOnce(() => _ = SilentUpdateCheck(), TimeSpan.FromSeconds(6));
@@ -256,13 +264,21 @@ public sealed class App : Application
             if (Environment.GetCommandLineArgs().Any(a =>
                     a.Equals("--rollcall", StringComparison.OrdinalIgnoreCase) ||
                     a.Equals("--rollcall-demo", StringComparison.OrdinalIgnoreCase) ||
-                    a.Equals("--rollcall-sti", StringComparison.OrdinalIgnoreCase)))
+                    a.Equals("--rollcall-sti", StringComparison.OrdinalIgnoreCase) ||
+                    a.Equals("--rollcall-both", StringComparison.OrdinalIgnoreCase) ||
+                    a.Equals("--rollcall-window", StringComparison.OrdinalIgnoreCase)))
             {
                 // 调试用：--rollcall 直接弹点名浮层；--rollcall-demo 用内置示例名单，不动用户配置；
                 // --rollcall-sti 临时把渠道切成 STI 顶栏，看名字有没有推到那一条上
                 var rcDemo = Environment.GetCommandLineArgs().Any(a => a.Equals("--rollcall-demo", StringComparison.OrdinalIgnoreCase));
                 if (Environment.GetCommandLineArgs().Any(a => a.Equals("--rollcall-sti", StringComparison.OrdinalIgnoreCase)))
                     Settings.RollCallChannel = "sti";
+                // --rollcall-window 只把渠道切到浮窗，看玻璃卡片本身
+                if (Environment.GetCommandLineArgs().Any(a => a.Equals("--rollcall-window", StringComparison.OrdinalIgnoreCase)))
+                    Settings.RollCallChannel = "window";
+                // --rollcall-both 看「两者都要」：同一个人既推顶栏又弹浮窗
+                if (Environment.GetCommandLineArgs().Any(a => a.Equals("--rollcall-both", StringComparison.OrdinalIgnoreCase)))
+                    Settings.RollCallChannel = "both";
                 var rcTries = 0;
                 var stiTries = 0;
                 DispatcherTimer.Run(() =>
@@ -303,6 +319,62 @@ public sealed class App : Application
                 }, TimeSpan.FromMilliseconds(150));
             }
 
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--accent-picker", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--accent-picker 直接弹出「自定义主题色」对话框，便于核对色格与 HEX 输入
+                var apTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    if ((Capsule is null || !Capsule.IsVisible) && ++apTries < 80) return true;
+                    _ = AccentPicker.Pick(Capsule!, Settings.Accent);
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--sti-ripple", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--sti-ripple 让 STI 播一次它自己的提醒强调特效，核对顶端居中 + 颜色是否跟主程序一致
+                var srTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    var inst = Plugins.Plugins.FirstOrDefault(p =>
+                        string.Equals(p.Manifest.Id, IslandBridge.PluginId, StringComparison.OrdinalIgnoreCase))?.Instance;
+                    var play = inst?.GetType().Assembly.GetType("SmartTeachIsland.EffectOverlay")?.GetMethod("Play");
+                    if (play is null) return ++srTries < 80;
+                    play.Invoke(null, null);
+                    Log.Info("STI 强调特效调试触发");
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--sti-remind", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--sti-remind 让 STI 走一遍完整提醒（波纹 + 顶栏色条 + TTS），验收提醒样式
+                var rmTries = 0;
+                DispatcherTimer.Run(() =>
+                {
+                    var asm = Plugins.Plugins.FirstOrDefault(p =>
+                        string.Equals(p.Manifest.Id, IslandBridge.PluginId, StringComparison.OrdinalIgnoreCase))?.Instance?.GetType().Assembly;
+                    var m = asm?.GetType("SmartTeachIsland.Reminders")?.GetMethod("Show");
+                    if (m is null) return ++rmTries < 80;
+                    // 等顶栏真正排好版再发（LastRect.Width > 0），否则会落到独立横幅分支，跟顶栏那条叠成两条
+                    var rect = asm!.GetType("SmartTeachIsland.IslandBar")
+                        ?.GetProperty("LastRect", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                        ?.GetValue(null);
+                    var width = rect is Avalonia.PixelRect pr ? pr.Width : 0;
+                    if (width <= 0 && ++rmTries < 80) return true;
+                    var ps = m.GetParameters();
+                    var argv = new object?[ps.Length];
+                    argv[0] = "上课";
+                    argv[1] = "";
+                    if (ps.Length > 2) argv[2] = "\uE946";
+                    for (var i = 3; i < ps.Length; i++) argv[i] = ps[i].DefaultValue;
+                    m.Invoke(null, argv);
+                    Log.Info("STI 提醒调试触发");
+                    return false;
+                }, TimeSpan.FromMilliseconds(150));
+            }
+
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--eraser-panel", StringComparison.OrdinalIgnoreCase)))
             {
                 // 调试用：--eraser-panel 进批注 + 开橡皮 + 弹橡皮面板
@@ -319,6 +391,18 @@ public sealed class App : Application
             {
                 // 调试用：--annotate 直接进批注模式
                 Dispatcher.UIThread.Post(() => Capsule?.ToggleAnnotateDebug(), DispatcherPriority.Background);
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--drawkit", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--drawkit 直接进批注并弹形状面板（截图核对缩略图）
+                DispatcherTimer.RunOnce(() => Capsule?.DrawKitDebug(), TimeSpan.FromMilliseconds(2600));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--shape-select", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--shape-select 画一个矩形并切到形状选择档（截图核对主栏按钮）
+                DispatcherTimer.RunOnce(() => Capsule?.ShapeSelectDebug(), TimeSpan.FromMilliseconds(2600));
             }
 
             if (Environment.GetCommandLineArgs().Any(a =>
@@ -493,7 +577,11 @@ public sealed class App : Application
     /// 重启自身：先放掉单实例互斥量，再把当前进程以同样的参数（去掉 --oobe-step）拉起来，最后关掉自己。
     /// 欢迎向导走完、预览版提示确认都走这里。
     /// </summary>
-    private static void RestartApp()
+    /// <summary>
+    /// 冷重启自己。skipBeta=true 只给「预览版提示确认后」那一次用：重启起来直接进主栏；
+    /// 其它场合（向导走完、设置里重启、托盘重启）一律不带，重启后照常先弹预览提示。
+    /// </summary>
+    private static void RestartApp(bool skipBeta = false)
     {
         var exe = Environment.ProcessPath;
         try { Settings.Save(); } catch { }
@@ -517,6 +605,7 @@ public sealed class App : Application
             {
                 var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
                 psi.ArgumentList.Add("--restart");
+                if (skipBeta) psi.ArgumentList.Add("--skip-beta");
                 var args = Environment.GetCommandLineArgs().Skip(1).ToArray();
                 for (var i = 0; i < args.Length; i++)
                 {
@@ -525,7 +614,14 @@ public sealed class App : Application
                     if (i + 1 < args.Length) args[i + 1] = string.Empty;
                 }
                 foreach (var a in args)
-                    if (!string.IsNullOrWhiteSpace(a)) psi.ArgumentList.Add(a);
+                {
+                    if (string.IsNullOrWhiteSpace(a)) continue;
+                    // 这三个由本次重启自己决定，不能把上一轮的抄过去（否则「重启后要弹提示」会被继承的标记吃掉）
+                    if (a.Equals("--restart", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (a.Equals("--skip-beta", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (a.Equals("--beta", StringComparison.OrdinalIgnoreCase)) continue;
+                    psi.ArgumentList.Add(a);
+                }
                 System.Diagnostics.Process.Start(psi);
                 Log.Info("向导已完成，正在重启 SmartTeachPen");
             }
@@ -548,12 +644,16 @@ public sealed class App : Application
 
     public static void ApplyTheme()
     {
+        // 主题包里的玻璃段先读进来，下面所有窗口重画时才拿得到新的玻璃参数
+        GlassTheme.Load(Settings.ThemePackPath);
         if (Current is App app)
             app.RequestedThemeVariant = Settings.Dark ? ThemeVariant.Dark : ThemeVariant.Light;
         StpTheme.Apply(Settings);
         if (_fluent != null)
             _fluent.CustomAccentColor = StpTheme.Current.Accent;
         NativeMenuTheme.Apply(Settings.Dark);
+        // STI 顶栏提醒进度线、提醒波纹跟主程序同一个主题色
+        IslandBridge.SyncAccent();
     }
 }
 

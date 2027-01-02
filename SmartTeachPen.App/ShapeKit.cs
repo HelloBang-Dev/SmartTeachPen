@@ -14,6 +14,7 @@ public enum ShapeKind
     Rect,
     RoundRect,
     Ellipse,
+    Circle,
     Triangle,
     RightTriangle,
     Diamond,
@@ -29,6 +30,7 @@ public static class ShapeKinds
         (ShapeKind.Rect, "\uE739", "矩形"),
         (ShapeKind.RoundRect, "\uE739", "圆角矩形"),
         (ShapeKind.Ellipse, "\uEA3A", "椭圆"),
+        (ShapeKind.Circle, "\uEA3A", "圆形"),
         (ShapeKind.Triangle, "\uE83F", "三角"),
         (ShapeKind.RightTriangle, "\uE83F", "直角"),
         (ShapeKind.Diamond, "\uE83F", "菱形"),
@@ -54,11 +56,22 @@ public sealed class ShapeObj
     {
         get
         {
+            // 圆形是按「圆心 + 半径」下笔的：A 就是圆心，外框以它为中心摊开
+            if (Kind == ShapeKind.Circle)
+            {
+                var r = Radius;
+                return new Rect(A.X - r, A.Y - r, r * 2, r * 2);
+            }
             var x = Math.Min(A.X, B.X);
             var y = Math.Min(A.Y, B.Y);
             return new Rect(x, y, Math.Abs(B.X - A.X), Math.Abs(B.Y - A.Y));
         }
     }
+
+    /// <summary>圆形的半径（其它形状返回 0）。</summary>
+    public double Radius => Kind == ShapeKind.Circle
+        ? Math.Sqrt((B.X - A.X) * (B.X - A.X) + (B.Y - A.Y) * (B.Y - A.Y))
+        : 0;
 
     public bool Hit(Point p)
     {
@@ -69,19 +82,103 @@ public sealed class ShapeObj
             var d = DistanceToSegment(p, A, B);
             return d <= tol + Width;
         }
+        if (Kind == ShapeKind.Circle)
+        {
+            // 点和圆心一起算：圆里、圆周上都能抓起来拖
+            var d = DistanceToSegment(p, A, A);
+            return d <= Radius + tol + Width;
+        }
         return new Rect(box.X - tol, box.Y - tol, box.Width + tol * 2, box.Height + tol * 2).Contains(p);
+    }
+
+    /// <summary>橡皮圆（半径 r）有没有压到这个图形：线/箭头量到线段，其余量到外框。</summary>
+    public bool HitCircle(Point p, double r)
+    {
+        var reach = r + Width / 2;
+        if (Kind is ShapeKind.Line or ShapeKind.Arrow)
+            return DistanceToSegment(p, A, B) <= reach;
+
+        if (Kind == ShapeKind.Circle)
+        {
+            // 圆只认圆周（和圆心那颗点）；填充过的连里面一起算
+            var d = DistanceToSegment(p, A, A);
+            var rad = Radius;
+            if (d <= reach) return true;
+            if (d >= rad - reach && d <= rad + reach) return true;
+            return Fill && d <= rad;
+        }
+
+        var box = Box;
+        if (box.Width < 0.5 && box.Height < 0.5) return DistanceToSegment(p, A, A) <= reach;
+        var dx = Math.Max(Math.Max(box.Left - p.X, 0), p.X - box.Right);
+        var dy = Math.Max(Math.Max(box.Top - p.Y, 0), p.Y - box.Bottom);
+        return Math.Sqrt(dx * dx + dy * dy) <= reach;
     }
 
     public void Move(Vector delta)
     {
         A += delta;
         B += delta;
+        for (var i = 0; i < _holes.Count; i++) _holes[i] = (_holes[i].C + delta, _holes[i].R);
     }
+
+    /// <summary>橡皮擦出来的洞（面积擦：只挖掉压到的那一块，不是整块删掉）。</summary>
+    private readonly List<(Point C, double R)> _holes = new();
+
+    public bool HasHoles => _holes.Count > 0;
+
+    /// <summary>往这个图形上挖一个洞。返回 true 表示真的挖到了东西。</summary>
+    public bool AddHole(Point c, double r)
+    {
+        if (r <= 0.2) return false;
+        // 只有压到图形本身（轮廓或填充）才挖，离得远就不动
+        if (!HitCircle(c, r * 0.6)) return false;
+        _holes.Add((c, r));
+        return true;
+    }
+
+    public void ClearHoles() => _holes.Clear();
 
     public void Draw(DrawingContext ctx)
     {
         var pen = new Pen(new SolidColorBrush(Stroke), Width, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
         var fill = Fill ? new SolidColorBrush(Color.FromArgb(56, Stroke.R, Stroke.G, Stroke.B)) : null;
+
+        // 没被擦过：原样画（缩略图、刚画完的图形都走这条）
+        if (_holes.Count == 0)
+        {
+            DrawPlain(ctx, pen, fill);
+            return;
+        }
+
+        // 线 / 箭头：按擦除圆把线段切成若干残段，断口就是擦过的地方
+        if (Kind is ShapeKind.Line or ShapeKind.Arrow)
+        {
+            DrawCutLine(ctx, pen);
+            return;
+        }
+
+        var outline = Outline();
+        if (outline is null)
+        {
+            DrawPlain(ctx, pen, fill);
+            return;
+        }
+
+        var holes = HolesGeometry();
+        var geo = holes is null ? outline : new CombinedGeometry(GeometryCombineMode.Exclude, outline, holes);
+        ctx.DrawGeometry(fill, pen, geo);
+
+        // 圆形的圆心点：抠掉了就不画了
+        if (Kind == ShapeKind.Circle)
+        {
+            var dot = Math.Max(2.6, Width * 0.95);
+            if (!HoleCovers(A, dot)) ctx.DrawEllipse(new SolidColorBrush(Stroke), null, A, dot, dot);
+        }
+    }
+
+    private void DrawPlain(DrawingContext ctx, IPen pen, IBrush? fill)
+    {
         var box = Box;
 
         switch (Kind)
@@ -91,13 +188,29 @@ public sealed class ShapeObj
                 break;
 
             case ShapeKind.RoundRect:
-                if (box.Width > 0.5 && box.Height > 0.5) ctx.DrawRectangle(fill, pen, box, 16, 16);
+                if (box.Width > 0.5 && box.Height > 0.5)
+                {
+                    // 圆角跟着外框收：小图（缩略图）不至于变成药丸，大图仍是原来那 16 的圆角
+                    var cr = Math.Min(16, Math.Min(box.Width, box.Height) * 0.32);
+                    ctx.DrawRectangle(fill, pen, box, cr, cr);
+                }
                 break;
 
             case ShapeKind.Ellipse:
                 if (box.Width > 0.5 && box.Height > 0.5)
                     ctx.DrawEllipse(fill, pen, box.Center, box.Width / 2, box.Height / 2);
                 break;
+
+            case ShapeKind.Circle:
+            {
+                var r = Radius;
+                if (r < 0.8) break;
+                ctx.DrawEllipse(fill, pen, A, r, r);
+                // 圆心：一个实心小点，画完一眼能看出圆定在哪、半径怎么量的
+                var dot = Math.Max(2.6, Width * 0.95);
+                ctx.DrawEllipse(new SolidColorBrush(Stroke), null, A, dot, dot);
+                break;
+            }
 
             case ShapeKind.Triangle:
                 DrawPoly(ctx, fill, pen, new[]
@@ -141,6 +254,199 @@ public sealed class ShapeObj
         }
     }
 
+    /// <summary>同一个图形的「闭合轮廓」几何（面积擦要用它去减洞）。线/箭头不走这条。</summary>
+    private Geometry? Outline()
+    {
+        var box = Box;
+        switch (Kind)
+        {
+            case ShapeKind.Rect:
+                return box.Width > 0.5 && box.Height > 0.5 ? new RectangleGeometry(box) : null;
+
+            case ShapeKind.RoundRect:
+            {
+                if (box.Width <= 0.5 || box.Height <= 0.5) return null;
+                var cr = Math.Min(16, Math.Min(box.Width, box.Height) * 0.32);
+                var geo = new StreamGeometry();
+                using (var g = geo.Open())
+                {
+                    g.BeginFigure(new Point(box.Left + cr, box.Top), true);
+                    g.LineTo(new Point(box.Right - cr, box.Top));
+                    g.ArcTo(new Point(box.Right, box.Top + cr), new Size(cr, cr), 90, false, SweepDirection.Clockwise);
+                    g.LineTo(new Point(box.Right, box.Bottom - cr));
+                    g.ArcTo(new Point(box.Right - cr, box.Bottom), new Size(cr, cr), 90, false, SweepDirection.Clockwise);
+                    g.LineTo(new Point(box.Left + cr, box.Bottom));
+                    g.ArcTo(new Point(box.Left, box.Bottom - cr), new Size(cr, cr), 90, false, SweepDirection.Clockwise);
+                    g.LineTo(new Point(box.Left, box.Top + cr));
+                    g.ArcTo(new Point(box.Left + cr, box.Top), new Size(cr, cr), 90, false, SweepDirection.Clockwise);
+                    g.EndFigure(true);
+                }
+                return geo;
+            }
+
+            case ShapeKind.Ellipse:
+                return box.Width > 0.5 && box.Height > 0.5 ? new EllipseGeometry(box) : null;
+
+            case ShapeKind.Circle:
+            {
+                var r = Radius;
+                if (r < 0.8) return null;
+                return new EllipseGeometry(new Rect(A.X - r, A.Y - r, r * 2, r * 2));
+            }
+
+            case ShapeKind.Triangle:
+                return PolyGeo(new[]
+                {
+                    new Point(box.Center.X, box.Top),
+                    new Point(box.Right, box.Bottom),
+                    new Point(box.Left, box.Bottom)
+                });
+
+            case ShapeKind.RightTriangle:
+                return PolyGeo(new[]
+                {
+                    new Point(box.Left, box.Bottom),
+                    new Point(box.Right, box.Bottom),
+                    new Point(box.Left, box.Top)
+                });
+
+            case ShapeKind.Diamond:
+                return PolyGeo(new[]
+                {
+                    new Point(box.Center.X, box.Top),
+                    new Point(box.Right, box.Center.Y),
+                    new Point(box.Center.X, box.Bottom),
+                    new Point(box.Left, box.Center.Y)
+                });
+
+            case ShapeKind.Star:
+                return PolyGeo(StarPoints(box));
+        }
+        return null;
+    }
+
+    private static Geometry? PolyGeo(IReadOnlyList<Point> pts)
+    {
+        if (pts.Count < 3) return null;
+        var geo = new StreamGeometry();
+        using (var g = geo.Open())
+        {
+            g.BeginFigure(pts[0], true);
+            for (var i = 1; i < pts.Count; i++) g.LineTo(pts[i]);
+            g.EndFigure(true);
+        }
+        return geo;
+    }
+
+    private Geometry? HolesGeometry()
+    {
+        Geometry? acc = null;
+        foreach (var (c, r) in _holes)
+        {
+            if (r <= 0.4) continue;
+            var e = new EllipseGeometry(new Rect(c.X - r, c.Y - r, r * 2, r * 2));
+            acc = acc is null ? e : new CombinedGeometry(GeometryCombineMode.Union, acc, e);
+        }
+        return acc;
+    }
+
+    private bool HoleCovers(Point p, double r)
+    {
+        foreach (var (c, hr) in _holes)
+        {
+            var dx = p.X - c.X;
+            var dy = p.Y - c.Y;
+            if (dx * dx + dy * dy <= (hr - r) * (hr - r)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>线 / 箭头的面积擦：按擦除圆把 [0,1] 参数区间扣掉，剩下的画出来。</summary>
+    private void DrawCutLine(DrawingContext ctx, IPen pen)
+    {
+        var v = B - A;
+        var len2 = v.X * v.X + v.Y * v.Y;
+        if (len2 < 0.001) return;
+        var len = Math.Sqrt(len2);
+
+        var spans = new List<(double A, double B)> { (0.0, 1.0) };
+        foreach (var (c, r) in _holes)
+        {
+            var reach = r + Width / 2;
+            var t0 = ((c.X - A.X) * v.X + (c.Y - A.Y) * v.Y) / len2;
+            var tx = Math.Clamp(t0, 0, 1);
+            var proj = new Point(A.X + v.X * tx, A.Y + v.Y * tx);
+            var dx = c.X - proj.X;
+            var dy = c.Y - proj.Y;
+            var d = Math.Sqrt(dx * dx + dy * dy);
+            if (d >= reach) continue;
+            var half = Math.Sqrt(reach * reach - d * d) / len;
+            spans = CutSpans(spans, t0 - half, t0 + half);
+            if (spans.Count == 0) break;
+        }
+
+        foreach (var (s, e) in spans)
+        {
+            if (e - s <= 0.002) continue;
+            ctx.DrawLine(pen, new Point(A.X + v.X * s, A.Y + v.Y * s), new Point(A.X + v.X * e, A.Y + v.Y * e));
+        }
+
+        if (Kind != ShapeKind.Arrow) return;
+
+        // 箭头只在末段还完整时才画，擦掉箭头尖就不画了
+        foreach (var (s, e) in spans)
+        {
+            if (e > 0.999 && s < 0.999 && IsHeadIntact())
+            {
+                DrawArrowHeadOnly(ctx, pen);
+                break;
+            }
+        }
+    }
+
+    private bool IsHeadIntact()
+    {
+        var v = B - A;
+        var len = Math.Sqrt(v.X * v.X + v.Y * v.Y);
+        if (len < 8) return false;
+        var dir = new Vector(v.X / len, v.Y / len);
+        var head = Math.Min(16 + Width * 2, len * 0.38);
+        // 箭头尖附近（B 往回 head 的距离）被挖到就不画头
+        return !HoleCovers(new Point(B.X - dir.X * head * 0.5, B.Y - dir.Y * head * 0.5), head * 0.5);
+    }
+
+    private void DrawArrowHeadOnly(DrawingContext ctx, IPen pen)
+    {
+        var v = B - A;
+        var len = Math.Sqrt(v.X * v.X + v.Y * v.Y);
+        if (len < 8) return;
+        var dir = new Vector(v.X / len, v.Y / len);
+        var normal = new Vector(-dir.Y, dir.X);
+        var head = Math.Min(16 + pen.Thickness * 2, len * 0.38);
+        if (head < 5) return;
+        var p1 = B - dir * head + normal * (head * 0.45);
+        var p2 = B - dir * head - normal * (head * 0.45);
+        ctx.DrawLine(pen, B, p1);
+        ctx.DrawLine(pen, B, p2);
+    }
+
+    private static List<(double A, double B)> CutSpans(List<(double A, double B)> spans, double lo, double hi)
+    {
+        var outp = new List<(double A, double B)>(spans.Count + 1);
+        foreach (var (a, b) in spans)
+        {
+            if (hi <= a || lo >= b)
+            {
+                outp.Add((a, b));
+                continue;
+            }
+            if (lo > a) outp.Add((a, Math.Min(lo, b)));
+            if (hi < b) outp.Add((Math.Max(hi, a), b));
+        }
+        return outp;
+    }
+
+
     private static void DrawPoly(DrawingContext ctx, IBrush? fill, IPen pen, IReadOnlyList<Point> pts)
     {
         if (pts.Count < 2) return;
@@ -176,7 +482,9 @@ public sealed class ShapeObj
         if (len < 8) return;
         var dir = new Vector(v.X / len, v.Y / len);
         var normal = new Vector(-dir.Y, dir.X);
-        var head = 16 + pen.Thickness * 2;
+        // 箭头头部跟着线长走：短箭头（缩略图、小图形）不会被一个大三角盖住
+        var head = Math.Min(16 + pen.Thickness * 2, len * 0.38);
+        if (head < 5) return;
         var p1 = b - dir * head + normal * (head * 0.45);
         var p2 = b - dir * head - normal * (head * 0.45);
         ctx.DrawLine(pen, b, p1);
@@ -532,6 +840,7 @@ public sealed class ShapeLayer : Control
 {
     private readonly List<object> _items = new();
     private readonly List<object> _redo = new();
+    private List<object>? _cleared;
     private ShapeObj? _draft;
     private ShapeObj? _moving;
     private FnPlot? _movingPlot;
@@ -586,10 +895,50 @@ public sealed class ShapeLayer : Control
 
     public void Clear()
     {
+        if (_items.Count == 0) return;
+        // 清空前的整批图形留一份：「撤销」/「清屏后再撤销」能把它们一起找回来
+        _cleared = new List<object>(_items);
         _items.Clear();
-        _redo.Clear();
         Changed?.Invoke();
         InvalidateVisual();
+    }
+
+    /// <summary>撤销上一次「清空图形」：把整批图形原样放回来（只留最近一次）。</summary>
+    public bool RestoreCleared()
+    {
+        if (_cleared is null) return false;
+        _items.AddRange(_cleared);
+        _cleared = null;
+        Changed?.Invoke();
+        InvalidateVisual();
+        return true;
+    }
+
+    /// <summary>
+    /// 橡皮：面积擦 —— 只在压到的那块挖个洞，图形不会整块消失（和笔画一样的手感）。
+    /// 函数图像没有「面积」可言，压到原点就整条收走。
+    /// 返回 true 表示这一下真的擦掉了东西。
+    /// </summary>
+    public bool EraseAt(Point p, double radius)
+    {
+        var changed = false;
+        for (var i = _items.Count - 1; i >= 0; i--)
+        {
+            switch (_items[i])
+            {
+                case ShapeObj s when s.AddHole(p, radius):
+                    changed = true;
+                    break;
+                case FnPlot f when NearOrigin(f, p):
+                    _items.RemoveAt(i);
+                    changed = true;
+                    break;
+            }
+        }
+        if (!changed) return false;
+        Changed?.Invoke();
+        InvalidateVisual();
+        return true;
     }
 
     public override void Render(DrawingContext ctx)
@@ -670,9 +1019,13 @@ public sealed class ShapeLayer : Control
             var d = _draft;
             _draft = null;
             var box = d.Box;
-            var ok = d.Kind is ShapeKind.Line or ShapeKind.Arrow
-                ? Math.Abs(d.A.X - d.B.X) + Math.Abs(d.A.Y - d.B.Y) > 12
-                : box.Width > 6 && box.Height > 6;
+            var ok = d.Kind switch
+            {
+                ShapeKind.Circle => d.Radius > 6,
+                ShapeKind.Line or ShapeKind.Arrow =>
+                    Math.Abs(d.A.X - d.B.X) + Math.Abs(d.A.Y - d.B.Y) > 12,
+                _ => box.Width > 6 && box.Height > 6
+            };
             if (ok)
             {
                 _items.Add(d);
@@ -707,6 +1060,61 @@ public sealed class ShapeLayer : Control
 
     private static bool NearOrigin(FnPlot f, Point p) =>
         Math.Abs(p.X - f.Origin.X) <= 46 && Math.Abs(p.Y - f.Origin.Y) <= 46;
+}
+
+/// <summary>
+/// 形状缩略图：不用图标字形，直接调 ShapeObj.Draw 按真实画法画一遍，
+/// 所以每个格子里都是正中，不会像图标字体那样偏高偏低（以前那几个小图就卡在这）。
+/// </summary>
+public sealed class ShapeThumb : Control
+{
+    public ShapeKind Kind { get; set; } = ShapeKind.Rect;
+    public Color Ink { get; set; } = Colors.White;
+    public double Thickness { get; set; } = 1.7;
+
+    public override void Render(DrawingContext ctx)
+    {
+        var w = Bounds.Width;
+        var h = Bounds.Height;
+        if (w < 6 || h < 6) return;
+
+        // 每个形状给一个贴合自身比例的框，统一以控件中心为原点，天然居中
+        double bw;
+        double bh;
+        switch (Kind)
+        {
+            case ShapeKind.Rect:
+            case ShapeKind.RoundRect: bw = w * 0.84; bh = h * 0.66; break;
+            case ShapeKind.Ellipse: bw = w * 0.9; bh = h * 0.8; break;
+            case ShapeKind.Triangle: bw = w * 0.76; bh = h * 0.74; break;
+            case ShapeKind.RightTriangle: bw = w * 0.7; bh = h * 0.68; break;
+            case ShapeKind.Diamond: bw = w * 0.6; bh = h * 0.78; break;
+            case ShapeKind.Star: bw = bh = Math.Min(w, h) * 0.96; break;
+            case ShapeKind.Circle: bw = bh = Math.Min(w, h) * 0.96; break;
+            default: bw = w * 0.88; bh = 0; break;   // 直线 / 箭头：水平一条
+        }
+
+        var cx = w / 2;
+        var cy = h / 2;
+        var shape = new ShapeObj { Kind = Kind, Stroke = Ink, Width = Thickness, Fill = false };
+        if (Kind == ShapeKind.Circle)
+        {
+            // 圆形以圆心 A 定义，半径给到右边缘
+            shape.A = new Point(cx, cy);
+            shape.B = new Point(cx + bw / 2, cy);
+        }
+        else if (Kind is ShapeKind.Line or ShapeKind.Arrow)
+        {
+            shape.A = new Point(cx - bw / 2, cy);
+            shape.B = new Point(cx + bw / 2, cy);
+        }
+        else
+        {
+            shape.A = new Point(cx - bw / 2, cy - bh / 2);
+            shape.B = new Point(cx + bw / 2, cy + bh / 2);
+        }
+        shape.Draw(ctx);
+    }
 }
 
 

@@ -21,7 +21,8 @@ public sealed class SettingsWindow : Window
     private readonly AppSettings _cfg;
     private readonly StackPanel _nav = new() { Spacing = 2 };
     private readonly ScrollViewer _navScroll = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-    private readonly List<Control> _navRows = new();
+    private readonly List<(int Page, Control Row)> _navRows = new();
+    private readonly HashSet<string> _navCollapsed = new();
     private readonly ContentControl _body = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ScrollViewer _bodyScroll = new()
     {
@@ -47,10 +48,17 @@ public sealed class SettingsWindow : Window
         Background = Brushes.Transparent;
         // 设置页不置顶：打开设置时主栏和画布整条退到后面，普通窗口足够压住它们
         Topmost = false;
+        // 调试用：截图时把设置窗钉在最上层，免得被浏览器/其它应用盖住
+        if (Environment.GetEnvironmentVariable("STP_SETTINGS_TOPMOST") == "1") Topmost = true;
         Width = 980;
-        Height = 660;
-        CanResize = false;
+        Height = 660;        CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+        // 插件提供的设置页用 StpUi 画，颜色从这里灌进去，看起来跟宿主自己的页一致
+        SmartTeachPen.Sdk.StpUi.SetTheme(P.Text, P.TextMuted, P.Surface, P.SurfaceHover, P.Border, P.Accent);
+        // 调试用：STP_REMINDER_EXPAND=1 让提供方设置页里的折叠项默认展开（截图核对用）
+        SmartTeachPen.Sdk.StpUi.ExpandAllForScreenshot =
+            Environment.GetEnvironmentVariable("STP_REMINDER_EXPAND") == "1";
 
         BuildPages();
         _navScroll.GestureRecognizers.Add(new ScrollGestureRecognizer { CanHorizontallyScroll = false, CanVerticallyScroll = true });
@@ -117,6 +125,33 @@ public sealed class SettingsWindow : Window
             _pages.Insert(insertAt++, (plugin, page.Id, page.Title, page.Glyph, page.CreateView));
     }
 
+    /// <summary>导航分组标题：小字次要色 + 右侧 chevron，点一下折叠/展开这一组（跟 CI 一样）。</summary>
+    private Control BuildNavCaption(string section, bool collapsed)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var text = Ui.Label(section, 12.5, StpTheme.Brush(P.TextMuted), FontWeight.SemiBold);
+        text.Margin = new Thickness(12, 0, 0, 0);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        grid.Children.Add(text);
+        var chevron = Ui.Glyph(collapsed ? "\uE76C" : "\uE70D", 10, StpTheme.Brush(P.TextMuted));
+        chevron.HorizontalAlignment = HorizontalAlignment.Right;
+        chevron.VerticalAlignment = VerticalAlignment.Center;
+        chevron.Margin = new Thickness(0, 0, 10, 0);
+        grid.Children.Add(chevron);
+        Grid.SetColumn(chevron, 1);
+
+        var host = new Border
+        {
+            Height = 34,
+            Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = grid
+        };
+        host.PointerEntered += (_, _) => host.Background = StpTheme.Brush(P.SurfaceHover);
+        host.PointerExited += (_, _) => host.Background = Brushes.Transparent;
+        return host;
+    }
+
     private void Rebuild()
     {
         Build();
@@ -172,19 +207,12 @@ public sealed class SettingsWindow : Window
         brand.Children.Add(new Image
         {
             Source = AppIcons.Mark,
-            Width = 18,
-            Height = 18,
+            Width = 16,
+            Height = 16,
             Stretch = Stretch.Uniform,
             Margin = new Thickness(0, 0, 0, 0)
         });
-        brand.Children.Add(Ui.Label("SmartTeachPen", 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
-        brand.Children.Add(new Border
-        {
-            CornerRadius = new CornerRadius(6),
-            Background = StpTheme.Brush(P.AccentSoft),
-            Padding = new Thickness(6, 1),
-            Child = Ui.Label($"v{App.Version}", 11, StpTheme.Brush(P.Accent))
-        });
+        brand.Children.Add(Ui.Label("应用设置", 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
 
         // 窗口刚显形时偶尔会收到一发"遗留"的鼠标释放事件，正好落在关闭按钮上，
         // 结果设置页开两秒就自己没了。给关闭按钮装个 700ms 闸门，真实点击完全无感。
@@ -209,47 +237,57 @@ public sealed class SettingsWindow : Window
             if (Ui.IsPress(e, this)) BeginMoveDrag(e);
         };
 
-        // 左侧导航：分组标题 + 页项，跟 CI 一样按组竖排
+        // 左侧导航：分组标题 + 页项，跟 CI 一样按组竖排，组标题可以点着折叠
         _nav.Children.Clear();
         _navRows.Clear();
-        _nav.Margin = new Thickness(10, 6, 10, 12);
+        _nav.Margin = new Thickness(8, 4, 8, 12);
         var lastSection = "";
         for (var i = 0; i < _pages.Count; i++)
         {
             var index = i;
             var page = _pages[i];
 
-            // 导航只留 CI 那 14 页；插件自带页不占导航，从「插件」页里点进去
+            // 导航只留 CI 那 15 页；插件自带页不占导航，从「插件」页里点进去
             if (page.Section == "插件" && page.Id != "plug") continue;
 
             if (page.Section != lastSection)
             {
                 lastSection = page.Section;
-                _nav.Children.Add(new TextBlock
+                var section = page.Section;
+                var collapsed = _navCollapsed.Contains(section);
+                var caption = BuildNavCaption(section, collapsed);
+                caption.PointerReleased += (_, _) =>
                 {
-                    Text = page.Section,
-                    FontSize = 11,
-                    FontFamily = Ui.TextFont,
-                    Foreground = StpTheme.Brush(P.TextMuted),
-                    Margin = new Thickness(12, _nav.Children.Count == 0 ? 2 : 12, 0, 3)
-                });
+                    if (collapsed) _navCollapsed.Remove(section);
+                    else _navCollapsed.Add(section);
+                    Build();
+                };
+                _nav.Children.Add(caption);
             }
 
+            if (_navCollapsed.Contains(page.Section)) continue;
+
+            // CI 的导航项：高 44、选中整行浅底 + 左端 3px 强调条
+            var isSelected = i == _selected;
+            var rowContent = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 8, 0)
+            };
+            rowContent.Children.Add(Ui.Glyph(page.Glyph, 17, StpTheme.Brush(isSelected ? P.Accent : P.Text)));
+            rowContent.Children.Add(Ui.Label(page.Title, 14.5, StpTheme.Brush(isSelected ? P.Accent : P.Text),
+                isSelected ? FontWeight.SemiBold : FontWeight.Normal));
             var row = new Border
             {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(12, 9),
-                Background = i == _selected ? StpTheme.Brush(P.AccentSoft) : Brushes.Transparent,
-                Child = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 10,
-                    Children =
-                    {
-                        Ui.Glyph(page.Glyph, 15, StpTheme.Brush(i == _selected ? P.Accent : P.Text)),
-                        Ui.Label(page.Title, 13, StpTheme.Brush(i == _selected ? P.Accent : P.Text))
-                    }
-                }
+                CornerRadius = new CornerRadius(6),
+                Height = 44,
+                Background = isSelected ? StpTheme.Brush(P.SurfaceHover) : Brushes.Transparent,
+                BorderBrush = StpTheme.Brush(P.Accent),
+                BorderThickness = new Thickness(isSelected ? 3 : 0, 0, 0, 0),
+                Child = rowContent,
+                Cursor = new Cursor(StandardCursorType.Hand)
             };
             row.PointerReleased += (_, _) =>
             {
@@ -258,7 +296,7 @@ public sealed class SettingsWindow : Window
             };
             row.PointerEntered += (_, _) => { if (index != _selected) row.Background = StpTheme.Brush(P.SurfaceHover); };
             row.PointerExited += (_, _) => { if (index != _selected) row.Background = Brushes.Transparent; };
-            _navRows.Add(row);
+            _navRows.Add((index, row));
             _nav.Children.Add(row);
         }
 
@@ -273,14 +311,18 @@ public sealed class SettingsWindow : Window
 
         // 内容区
         _body.Content = _selected < _pages.Count ? _pages[_selected].Page() : null;
-        var bodyHost = new Border { Padding = new Thickness(26, 10, 26, 18), Child = _body };
+        var bodyHost = new Border
+        {
+            Padding = new Thickness(Fluent2.ContentPaddingH, Fluent2.ContentPaddingTop, Fluent2.ContentPaddingH, Fluent2.ContentPaddingBottom),
+            Child = _body
+        };
 
         // 内容区要能滑：鼠标滚轮之外，手指/触控笔拖拽也要能滚（大屏上没人用滚轮）
         if (_bodyScroll.GestureRecognizers.Count == 0)
             _bodyScroll.GestureRecognizers.Add(new ScrollGestureRecognizer { CanHorizontallyScroll = false, CanVerticallyScroll = true });
         _bodyScroll.Content = bodyHost;
 
-        var bodyGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("206,*") };
+        var bodyGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("236,*") };
         bodyGrid.Children.Add(navHost);
         Grid.SetColumn(navHost, 0);
         bodyGrid.Children.Add(_bodyScroll);
@@ -294,7 +336,7 @@ public sealed class SettingsWindow : Window
 
         Content = new Border
         {
-            CornerRadius = new CornerRadius(16),
+            CornerRadius = new CornerRadius(Fluent2.RadiusWindow),
             Background = StpTheme.Brush(P.Surface),
             BorderBrush = StpTheme.Brush(P.Border),
             BorderThickness = new Thickness(1),
@@ -308,9 +350,12 @@ public sealed class SettingsWindow : Window
             var max = Math.Max(0, _navScroll.Extent.Height - _navScroll.Viewport.Height);
             var offset = Math.Min(navKeep, max);
 
-            if (_selected >= 0 && _selected < _navRows.Count)
+            if (_selected >= 0)
             {
-                var row = _navRows[_selected];
+                var hit = _navRows.FirstOrDefault(r => r.Page == _selected);
+                var row = hit.Row;
+                if (row is not null)
+                {
                 var top = row.Bounds.Y;
                 var height = row.Bounds.Height;
                 var view = _navScroll.Viewport.Height;
@@ -318,6 +363,7 @@ public sealed class SettingsWindow : Window
                 {
                     if (top < offset) offset = top - 4;
                     else if (top + height > offset + view) offset = top + height - view + 4;
+                }
                 }
             }
 
@@ -790,6 +836,40 @@ public sealed class SettingsWindow : Window
                 _cfg.Save();
             })));
 
+        Group("PPT 兼容");
+        foreach (var check in PptEnv.Scan())
+            panel.Children.Add(Row(check.Name, check.Detail, PptChip(check.State)));
+
+        panel.Children.Add(Row("Office 非要管理员才能开",
+            "清掉 AppCompatFlags 里三个 exe 的 RUNASADMIN。",
+            TextButton("清除", async () =>
+            {
+                var layers = PptEnv.LayerEntries();
+                if (layers.Count == 0) { App.Capsule?.ShowToast("没有需要清理的标志"); return; }
+                var user = layers.Count(x => x.Hive == "HKCU");
+                var machine = layers.Count(x => x.Hive == "HKLM");
+                var ok = await StpDialog.Confirm(this, "清除管理员运行标志",
+                    $"将删除 {layers.Count} 条 RUNASADMIN（当前用户 {user} 条、本机 {machine} 条，本机那几条会弹一次 UAC）。",
+                    "清除", "取消");
+                if (!ok) return;
+                var removed = PptEnv.RemoveUserLayers();
+                if (machine > 0) PptEnv.FixMachineLayersElevated();
+                App.Capsule?.ShowToast($"已清除 {removed} 条，重启 Office 后生效");
+                Build();
+            })));
+
+        panel.Children.Add(Row("PPT 里的 Flash 黑框",
+            "新版 Office 默认不放行 Flash，按教程装 Flash 再合并 .reg。",
+            TextButton("教程", () => OpenUrl("https://www.inkeys.top/tutorial/ppt-flash.html"))));
+
+        panel.Children.Add(Row("PPT 里的视频会卡",
+            "老机器放高帧率视频必卡，用它原地压一遍，版式不变。",
+            TextButton("获取", () => OpenUrl("https://github.com/Alan-CRL/PptxVideoProcessing"))));
+
+        panel.Children.Add(Row("点了放映却毫无反应",
+            "COM 注册被写坏的彻底修法：卸干净，先装 Office 再装 WPS。",
+            TextButton("教程", () => OpenUrl("https://www.inkeys.top/tutorial/ppt-com.html"))));
+
         Group("本机文件");
         panel.Children.Add(Row("配置文件", AppPaths.ConfigFile, TextButton("打开目录", () => OpenFolder(AppPaths.Config))));
 
@@ -854,6 +934,7 @@ public sealed class SettingsWindow : Window
             $"数据目录  {AppPaths.Root}",
             $"日志目录  {AppPaths.Logs}",
             $"内存      {GC.GetTotalMemory(false) / 1024 / 1024} MB",
+            $"PPT 环境  {PptEnv.Summary()}",
             $"系统      {Environment.OSVersion.VersionString}");
 
         Group("诊断");
@@ -945,6 +1026,29 @@ public sealed class SettingsWindow : Window
             };
             swatches.Children.Add(dot);
         }
+
+        // 自定义：显示当前色（若不在预设里就是这个色），点开色格 + HEX 取色
+        var custom = new Border
+        {
+            Width = 34,
+            Height = 34,
+            CornerRadius = new CornerRadius(17),
+            Background = StpTheme.Brush(StpTheme.Parse(_cfg.Accent, Color.Parse("#4C8DFF"))),
+            BorderThickness = new Thickness(2),
+            BorderBrush = StpTheme.Brush(StpTheme.WithAlpha(P.Text, 0x33)),
+            Cursor = new Cursor(StandardCursorType.Hand)
+        };
+        ToolTip.SetTip(custom, "自定义颜色…（当前 " + _cfg.Accent + "）");
+        custom.PointerReleased += async (_, _) =>
+        {
+            var hex = await AccentPicker.Pick(this, _cfg.Accent);
+            if (hex is null) return;
+            _cfg.Accent = hex;
+            _cfg.Save();
+            App.ApplyTheme();
+            Build();
+        };
+        swatches.Children.Add(custom);
 
         Group("配色");
         panel.Children.Add(Row("主题色", "主栏高亮、设置页强调色都跟着它。", swatches));
@@ -1126,7 +1230,32 @@ public sealed class SettingsWindow : Window
             panel.Children.Add(Ui.Label("data\\themes 里还没有主题包。", 12, StpTheme.Brush(P.TextMuted)));
         else
             foreach (var f in files)
-                panel.Children.Add(Ui.Card(Ui.Label(Path.GetFileNameWithoutExtension(f), 12, StpTheme.Brush(P.Text)), 12, P, 10));
+            {
+                var path = f;
+                var inUse = string.Equals(_cfg.ThemePackPath, f, StringComparison.OrdinalIgnoreCase);
+                var row = new Border
+                {
+                    CornerRadius = new CornerRadius(Fluent2.RadiusItem),
+                    Padding = new Thickness(12, 9),
+                    Background = StpTheme.Brush(inUse ? P.AccentSoft : P.SurfaceAlt),
+                    Cursor = new Cursor(StandardCursorType.Hand),
+                    Child = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 10,
+                        Children =
+                        {
+                            Ui.Glyph("\uE790", 14, StpTheme.Brush(inUse ? P.Accent : P.Text)),
+                            Ui.Label(Path.GetFileNameWithoutExtension(f), 12.5, StpTheme.Brush(inUse ? P.Accent : P.Text),
+                                inUse ? FontWeight.SemiBold : FontWeight.Normal),
+                            Ui.Label(inUse ? "使用中" : "点击套用", 11,
+                                StpTheme.Brush(inUse ? P.Accent : P.TextMuted))
+                        }
+                    }
+                };
+                row.PointerReleased += (_, _) => ApplyPackFile(path);
+                panel.Children.Add(row);
+            }
 
         Group("主题包");
         panel.Children.Add(Row("导入主题包", "选一个 .stptm（JSON：name / accent / dark），导入即套用强调色。",
@@ -1142,19 +1271,11 @@ public sealed class SettingsWindow : Window
                 if (string.IsNullOrEmpty(path)) return;
                 try
                 {
-                    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
-                    var root = doc.RootElement;
-                    if (root.TryGetProperty("accent", out var accent) && accent.GetString() is { } hex)
-                        _cfg.Accent = hex;
-                    if (root.TryGetProperty("dark", out var dark))
-                        _cfg.Dark = dark.ValueKind == System.Text.Json.JsonValueKind.True;
-                    _cfg.ThemePackPath = path;
-                    _cfg.Save();
                     Directory.CreateDirectory(AppPaths.Themes);
-                    File.Copy(path, Path.Combine(AppPaths.Themes, Path.GetFileName(path)), overwrite: true);
-                    App.ApplyTheme();
-                    App.Capsule?.ShowToast("主题包已应用");
-                    Build();
+                    var dest = Path.Combine(AppPaths.Themes, Path.GetFileName(path));
+                    if (!string.Equals(path, dest, StringComparison.OrdinalIgnoreCase))
+                        File.Copy(path, dest, overwrite: true);
+                    ApplyPackFile(dest);
                 }
                 catch (Exception ex)
                 {
@@ -1170,6 +1291,30 @@ public sealed class SettingsWindow : Window
         })));
 
         return panel;
+    }
+
+    /// <summary>套用一个 .stptm：读强调色 / 深浅 / 玻璃段，写进配置并立即重画。</summary>
+    private void ApplyPackFile(string path)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            var root = doc.RootElement;
+            if (root.TryGetProperty("accent", out var accent) && accent.GetString() is { Length: > 0 } hex)
+                _cfg.Accent = hex;
+            if (root.TryGetProperty("dark", out var dark))
+                _cfg.Dark = dark.ValueKind == System.Text.Json.JsonValueKind.True;
+            _cfg.ThemePackPath = path;
+            _cfg.Save();
+            App.ApplyTheme();
+            App.Capsule?.ShowToast($"已套用主题：{Path.GetFileNameWithoutExtension(path)}");
+            Build();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("套用主题包失败", ex);
+            App.Capsule?.ShowToast("主题包格式不对");
+        }
     }
 
     private Control PageAbout()
@@ -1488,16 +1633,838 @@ public sealed class SettingsWindow : Window
     }
 
 
+    // ---------------- 提醒（STP 统一提醒接口，版式对齐 ClassIsland） ----------------
+
+    /// <summary>提供方列表的筛选：0 全部 / 1 只看启用 / 2 只看停用。</summary>
+    private int _remFilter;
+    /// <summary>提醒页内容宽度：窗口 980 − 导航 206 − 两侧留白 48，跟 CI 的左侧设置栏同一个宽度感。</summary>
+    private const double ReminderPageWidth = 688;
+    private string? _remDragId;
+    private bool _remDragging;
+    private Point _remDragStart;
+    private Border? _remGhost;
+    private Border? _remMark;
+    /// <summary>提醒页右侧正在看哪一位提供方的设置。</summary>
+    private string _remProvider = "";
+    /// <summary>启动调试用的 STP_REMINDER_PROVIDER 只认一次，免得「返回」被它一直顶回去。</summary>
+    private static bool _remPresetDone;
+
     private Control PageReminder()
     {
-        var panel = Page("提醒", "提醒由 SmartTeachIsland 顶栏看板弹出，页面版式与显示时长在插件的提醒页里改。");
+        // 点进某位提供方，就整页换成它的设置页（CI 就是这么进去的，返回再回列表）
+        // 调试用：STP_REMINDER_PROVIDER=lesson 只在启动后第一次建这一页时生效，
+        // 之后点「返回」不能再被它顶回来（否则返回按钮看着像点不动）
+        if (!_remPresetDone)
+        {
+            _remPresetDone = true;
+            var preset = Environment.GetEnvironmentVariable("STP_REMINDER_PROVIDER");
+            if (!string.IsNullOrWhiteSpace(preset) && Reminders.Instance.Providers.Any(x => x.Id == preset))
+                _remProvider = preset!;
+        }
+        if (!string.IsNullOrEmpty(_remProvider) && Reminders.Instance.Providers.Any(x => x.Id == _remProvider))
+            return BuildProviderPage(_remProvider);
 
-        Group("提醒");
-        panel.Children.Add(Row("提醒设置",
-            "上课、下课、眼保健操等提醒都在 STI 里；这里只做入口。",
-            TextButton("去设置", () => GoToPage("island"))));
+        var panel = new StackPanel { Spacing = 0, Width = ReminderPageWidth, HorizontalAlignment = HorizontalAlignment.Left };
+        _pagePanel = panel;
+        _sink = null;
 
+        panel.Children.Add(Ui.Label("提醒", 28, StpTheme.Brush(P.Text), FontWeight.Bold));
+        panel.Children.Add(new Border { Height = 10, Background = Brushes.Transparent });
+        panel.Children.Add(RemEnableCard());
+        panel.Children.Add(new Border { Height = 16, Background = Brushes.Transparent });
+
+        var providerTab = new RemTab("提醒提供方");
+        var advTab = new RemTab("高级设置");
+        var tabs = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 18,
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        tabs.Children.Add(providerTab.Host);
+        tabs.Children.Add(advTab.Host);
+
+        var icons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        icons.Children.Add(RemIconButton("\uE768", "试一条提醒", () => Reminders.Instance.Test()));
+        icons.Children.Add(RemIconButton("\uE71C", "筛选提供方（全部 / 只看启用 / 只看停用）", CycleReminderFilter));
+        icons.Children.Add(RemIconButton("\uE713", "全部启用 / 全部停用", ToggleAllProviders));
+        icons.Children.Add(RemIconButton("\uE74A", "恢复默认顺序", ResetProviderOrder));
+
+        var tabRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        tabRow.Children.Add(tabs);
+        Grid.SetColumn(icons, 1);
+        tabRow.Children.Add(icons);
+        panel.Children.Add(tabRow);
+
+        var body = new Border();
+        panel.Children.Add(body);
+
+        providerTab.OnClick = () =>
+        {
+            body.Child = BuildProviderBoard();
+            providerTab.SetActive(true);
+            advTab.SetActive(false);
+        };
+        advTab.OnClick = () =>
+        {
+            body.Child = BuildAdvancedBoard();
+            providerTab.SetActive(false);
+            advTab.SetActive(true);
+        };
+        providerTab.OnClick();
+        // 调试用：STP_REMINDER_TAB=adv 直接落在「高级设置」那一档（截图核对用）
+        if (string.Equals(Environment.GetEnvironmentVariable("STP_REMINDER_TAB"), "adv", StringComparison.OrdinalIgnoreCase))
+            advTab.OnClick?.Invoke();
         return panel;
+    }
+
+    private void CycleReminderFilter()
+    {
+        _remFilter = (_remFilter + 1) % 3;
+        App.Capsule?.ShowToast(_remFilter switch { 1 => "只看已启用的提供方", 2 => "只看已停用的提供方", _ => "显示全部提供方" });
+        if (_body.Content is Control) GoToPage("reminder");
+    }
+
+    private void ToggleAllProviders()
+    {
+        var all = Reminders.Instance.Providers.ToList();
+        var everyOn = all.All(p => Reminders.Instance.IsOnDirect(p.Id));
+        Reminders.Instance.SetAllOn(!everyOn);
+        GoToPage("reminder");
+    }
+
+    private void ResetProviderOrder()
+    {
+        Reminders.Instance.ResetOrder();
+        GoToPage("reminder");
+    }
+
+    private Control RemEnableCard()
+    {
+        var cfg = Reminders.Instance.Settings;
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), VerticalAlignment = VerticalAlignment.Center };
+        grid.Children.Add(RemGlyph("\uE7ED", 22));
+
+        var text = new StackPanel { Spacing = 3, Margin = new Thickness(14, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(Ui.Label("启用提醒", 14.5, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        text.Children.Add(RemWrap("启用提醒后，将会在对重要事件发出醒目提醒。拖动提醒提供方以调整对应类型提醒的优先级。",
+            11.5, P.TextMuted, 420));
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+
+        var sw = RemSwitch(cfg.Enabled, v => Reminders.Instance.Set(c => c.Enabled = v));
+        Grid.SetColumn(sw, 2);
+        grid.Children.Add(sw);
+
+        return RemCard(grid, new Thickness(16, 14, 16, 14));
+    }
+
+    /// <summary>提醒提供方：左边一条列表（可拖动排序），右边预览区空态，跟 CI 一模一样。</summary>
+    private Control BuildProviderBoard()
+    {
+        var rows = new StackPanel { Spacing = 4 };
+        var layer = new Canvas { IsHitTestVisible = false };
+        var host = new Grid();
+        host.Children.Add(rows);
+        host.Children.Add(layer);
+
+        var list = new List<(Border Row, string Id)>();
+
+        var first = Reminders.Instance.Providers.FirstOrDefault();
+
+        void Render()
+        {
+            rows.Children.Clear();
+            list.Clear();
+            foreach (var p in Reminders.Instance.Providers)
+            {
+                var on = Reminders.Instance.IsOnDirect(p.Id);
+                if (_remFilter == 1 && !on) continue;
+                if (_remFilter == 2 && on) continue;
+
+                var (card, zone) = RemProviderRow(p.Id, p.Glyph, p.Title, p.Description, on);
+                rows.Children.Add(card);
+                list.Add((card, p.Id));
+                HookReminderDrag(zone, p.Id, rows, layer, list, Render, () =>
+                {
+                    // 点一下（没拖动）= 进这一位提供方的设置页
+                    _remProvider = p.Id;
+                    GoToPage("reminder");
+                });
+            }
+        }
+
+        Render();
+
+        var left = new StackPanel { Spacing = 8 };
+        left.Children.Add(host);
+
+        var board = new Grid { ColumnDefinitions = new ColumnDefinitions("470,16,*") };
+        board.Children.Add(left);
+        Grid.SetColumn(left, 0);
+        var empty = BuildPreviewEmpty();
+        board.Children.Add(empty);
+        Grid.SetColumn(empty, 2);
+        return board;
+    }
+
+    /// <summary>提供方设置页：返回 + 名字 + 「基本设置 / 高级设置」，内容由提供方自己给。</summary>
+    private Control BuildProviderPage(string id)
+    {
+        var p = Reminders.Instance.Providers.FirstOrDefault(x => x.Id == id);
+        if (p is null) return BuildProviderDetail(id);
+
+        var panel = new StackPanel { Spacing = 0, Width = ReminderPageWidth, HorizontalAlignment = HorizontalAlignment.Left };
+
+        var back = new Border
+        {
+            Background = Brushes.Transparent,
+            Padding = new Thickness(0, 2, 14, 10),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    Ui.Glyph("\uE72B", 12, StpTheme.Brush(P.TextMuted)),
+                    Ui.Label("返回", 12.5, StpTheme.Brush(P.TextMuted))
+                }
+            }
+        };
+        // 平铺的点按区：只挂在文字上太小，触屏上不好点
+        back.PointerReleased += (_, _) =>
+        {
+            _remProvider = "";
+            GoToPage("reminder");
+        };
+        panel.Children.Add(back);
+
+        var content = BuildProviderDetail(id);
+        content.Margin = new Thickness(0);
+        panel.Children.Add(content);
+        return panel;
+    }
+
+    /// <summary>
+    /// 一位提供方的设置页（CI 版式）：上面是提供方名字，下面是「基本设置 / 高级设置」两档，
+    /// 内容由提供方自己给：插件在 StpReminderProvider.BasicSettings 里挂自己的界面。
+    /// </summary>
+    private Control BuildProviderDetail(string? id)
+    {
+        var p = Reminders.Instance.Providers.FirstOrDefault(x => x.Id == id);
+        if (p is null) return BuildPreviewEmpty();
+
+        Func<Control>? basic = p.Id switch
+        {
+            "stp.weather" => ReminderWeatherPage,
+            _ => p.BasicSettings
+        };
+        var advanced = p.AdvancedSettings;
+        if (basic is null && advanced is null) return BuildPreviewEmpty();
+
+        var stack = new StackPanel { Spacing = 0 };
+        stack.Children.Add(Ui.Label(p.Title, 20, StpTheme.Brush(P.Text), FontWeight.Bold));
+        stack.Children.Add(new Border { Height = 16, Background = Brushes.Transparent });
+
+        var host = new Border();
+        var tabs = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 18,
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+        RemTab? basicTab = null, advTab = null;
+        if (basic is not null) { basicTab = new RemTab("基本设置"); tabs.Children.Add(basicTab.Host); }
+        if (advanced is not null) { advTab = new RemTab("高级设置"); tabs.Children.Add(advTab.Host); }
+        stack.Children.Add(tabs);
+        stack.Children.Add(host);
+
+        void Pick(bool adv)
+        {
+            host.Child = SafeReminderPage(adv ? advanced : basic);
+            basicTab?.SetActive(!adv);
+            advTab?.SetActive(adv);
+        }
+
+        if (basicTab is not null) basicTab.OnClick = () => Pick(false);
+        if (advTab is not null) advTab.OnClick = () => Pick(true);
+        Pick(basic is null);
+
+        return stack;
+    }
+
+    private Control SafeReminderPage(Func<Control>? factory)
+    {
+        if (factory is null) return BuildPreviewEmpty();
+        try { return factory(); }
+        catch (Exception ex)
+        {
+            Log.Error("提供方设置页打开失败", ex);
+            return Ui.Label("这一页打不开了，看日志。", 12.5, StpTheme.Brush(P.TextMuted));
+        }
+    }
+
+    /// <summary>天气预警提供方的基本设置：只用真实生效的三项，不摆空开关。</summary>
+    private Control ReminderWeatherPage()
+    {
+        var stack = new StackPanel { Spacing = 0 };
+        var cfg = _cfg;
+
+        var enable = RemExpander("\uE9CA", "启用天气预报",
+            "若启用天气预报，会在指定时间段显示今天和明后天两天的天气概况。",
+            cfg.WeatherEnabled, v =>
+            {
+                cfg.WeatherEnabled = v;
+                cfg.Save();
+            }, out var body);
+
+        body.Children.Add(RemField("城市", new TextBox
+        {
+            Text = cfg.WeatherCity,
+            FontSize = 12,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MaxWidth = 400
+        }));
+        if (body.Children[^1] is StackPanel sp && sp.Children[1] is TextBox city)
+            city.LostFocus += (_, _) =>
+            {
+                var v = (city.Text ?? "").Trim();
+                if (v.Length == 0 || v == cfg.WeatherCity) return;
+                cfg.WeatherCity = v;
+                cfg.Save();
+                _ = WeatherService.RefreshAsync(v);
+            };
+
+        body.Children.Add(RemField("刷新间隔（分钟）", RemSlider(5, 120, cfg.WeatherRefreshMinutes, v =>
+        {
+            cfg.WeatherRefreshMinutes = (int)Math.Round(v);
+            cfg.Save();
+        })));
+
+        stack.Children.Add(enable);
+        return stack;
+    }
+
+    private Control RemField(string label, Control field)
+    {
+        var stack = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 10) };
+        stack.Children.Add(Ui.Label(label, 12.5, StpTheme.Brush(P.Text)));
+        stack.Children.Add(field);
+        return stack;
+    }
+
+    private Control BuildPreviewEmpty()
+    {
+        var box = new Avalonia.Controls.Shapes.Rectangle
+        {
+            Width = 56,
+            Height = 56,
+            Stroke = StpTheme.Brush(StpTheme.WithAlpha(P.TextMuted, 0x80)),
+            StrokeThickness = 1.3,
+            StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 3, 3 },
+            RadiusX = 12,
+            RadiusY = 12,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var stack = new StackPanel
+        {
+            Spacing = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 90, 0, 0)
+        };
+        stack.Children.Add(box);
+        stack.Children.Add(Ui.Label("啥都没有", 12.5, StpTheme.Brush(P.TextMuted)));
+        return stack;
+    }
+
+    private (Border Card, Border Zone) RemProviderRow(string id, string glyph, string title, string desc, bool on)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        grid.Children.Add(RemGlyph(glyph, 17));
+
+        var text = new StackPanel { Spacing = 2, Margin = new Thickness(14, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(Ui.Label(title, 14, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        text.Children.Add(RemWrap(desc, 11.5, P.TextMuted));
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+
+        var sw = RemSwitch(on, v => Reminders.Instance.SetOn(id, v));
+        Grid.SetColumn(sw, 2);
+        grid.Children.Add(sw);
+
+        // 拖动热区：盖住图标 + 文字两列（开关照常能点）
+        var zone = new Border
+        {
+            Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.SizeAll)
+        };
+        Grid.SetColumn(zone, 0);
+        Grid.SetColumnSpan(zone, 2);
+        grid.Children.Add(zone);
+
+        // 照 CI 的样子：提供方是扁平行，不套卡片，只有 hover 的时候才浮一层浅底
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = Brushes.Transparent,
+            Padding = new Thickness(10, 9),
+            Child = grid
+        };
+        card.PointerEntered += (_, _) => { if (!_remDragging) card.Background = StpTheme.Brush(P.SurfaceHover); };
+        card.PointerExited += (_, _) => card.Background = Brushes.Transparent;
+        return (card, zone);
+    }
+
+    /// <summary>照 CI 的手感做拖动排序：拖动中显示一条胶囊拖影 + 一条插入线，松手落位。</summary>
+    private void HookReminderDrag(Border zone, string id, StackPanel rows, Canvas layer,
+        List<(Border Row, string Id)> list, Action rebuild, Action onSelect)
+    {
+        zone.PointerPressed += (_, e) =>
+        {
+            if (!Ui.IsPress(e, zone)) return;
+            _remDragId = id;
+            _remDragging = false;
+            _remDragStart = e.GetPosition(rows);
+            e.Pointer.Capture(zone);
+            e.Handled = true;
+        };
+
+        zone.PointerMoved += (_, e) =>
+        {
+            if (_remDragId != id) return;
+            var p = e.GetPosition(rows);
+            if (!_remDragging)
+            {
+                if (Math.Abs(p.X - _remDragStart.X) + Math.Abs(p.Y - _remDragStart.Y) < 5) return;
+                _remDragging = true;
+                StartReminderGhost(layer, list, id);
+            }
+            MoveReminderGhost(layer, p);
+            ShowReminderMark(layer, rows, list, p);
+        };
+
+        zone.PointerReleased += (_, e) =>
+        {
+            if (_remDragId != id) return;
+            var p = e.GetPosition(rows);
+            var wasDrag = _remDragging;
+            var at = ReminderInsertIndex(rows, list, p);
+            EndReminderGhost(layer, list);
+            _remDragId = null;
+            _remDragging = false;
+            e.Pointer.Capture(null);
+            if (!wasDrag) { onSelect(); return; }
+            Reminders.Instance.MoveTo(id, at);
+            rebuild();
+        };
+
+        zone.PointerCaptureLost += (_, _) =>
+        {
+            if (!_remDragging) { _remDragId = null; return; }
+            EndReminderGhost(layer, list);
+            _remDragId = null;
+            _remDragging = false;
+        };
+    }
+
+    private void StartReminderGhost(Canvas layer, List<(Border Row, string Id)> list, string id)
+    {
+        var p = Reminders.Instance.Providers.FirstOrDefault(x => x.Id == id);
+        foreach (var (row, rid) in list)
+            if (rid == id) row.Opacity = 0.35;
+
+        var ghost = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Background = StpTheme.Brush(P.AccentSoft),
+            BorderBrush = StpTheme.Brush(StpTheme.WithAlpha(P.Accent, 0xC0)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 7),
+            Opacity = 0.95,
+            IsHitTestVisible = false,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children =
+                {
+                    RemGlyph(p?.Glyph ?? "\uE7ED", 13),
+                    Ui.Label(p?.Title ?? "提供方", 12.5, StpTheme.Brush(P.Text), FontWeight.SemiBold)
+                }
+            }
+        };
+        layer.Children.Add(ghost);
+        _remGhost = ghost;
+
+        var mark = new Border
+        {
+            Height = 2,
+            Background = StpTheme.Brush(P.Accent),
+            CornerRadius = new CornerRadius(1),
+            IsHitTestVisible = false
+        };
+        layer.Children.Add(mark);
+        _remMark = mark;
+    }
+
+    private void MoveReminderGhost(Canvas layer, Point p)
+    {
+        if (_remGhost is null) return;
+        Canvas.SetLeft(_remGhost, Math.Max(0, p.X + 10));
+        Canvas.SetTop(_remGhost, Math.Max(0, p.Y - 16));
+    }
+
+    private void ShowReminderMark(Canvas layer, StackPanel rows, List<(Border Row, string Id)> list, Point p)
+    {
+        if (_remMark is null) return;
+        var at = ReminderInsertIndex(rows, list, p);
+        var y = rows.Bounds.Height;
+        if (at < list.Count)
+            y = list[at].Row.TranslatePoint(new Point(0, 0), rows)?.Y ?? y;
+        _remMark.Width = Math.Max(0, rows.Bounds.Width);
+        Canvas.SetLeft(_remMark, 0);
+        Canvas.SetTop(_remMark, Math.Max(0, y - 3));
+    }
+
+    private static int ReminderInsertIndex(StackPanel rows, List<(Border Row, string Id)> list, Point p)
+    {
+        for (var i = 0; i < list.Count; i++)
+        {
+            var row = list[i].Row;
+            var mid = row.TranslatePoint(new Point(0, row.Bounds.Height / 2), rows)?.Y ?? 0;
+            if (p.Y < mid) return i;
+        }
+        return list.Count;
+    }
+
+    private void EndReminderGhost(Canvas layer, List<(Border Row, string Id)> list)
+    {
+        if (_remGhost is not null) layer.Children.Remove(_remGhost);
+        if (_remMark is not null) layer.Children.Remove(_remMark);
+        _remGhost = null;
+        _remMark = null;
+        foreach (var (row, _) in list) row.Opacity = 1;
+    }
+
+    /// <summary>高级设置：四张可展开卡片，跟 CI 的高级设置页同序。</summary>
+    private Control BuildAdvancedBoard()
+    {
+        var cfg = Reminders.Instance.Settings;
+        var cards = new StackPanel { Spacing = 0 };
+
+        // ① 语音
+        var voiceCard = RemExpander("\uE8D2", "启用提醒语音", "在发出提醒时用语音播报提醒内容。",
+            cfg.Voice, v => Reminders.Instance.Set(c => c.Voice = v), out var voiceBody);
+        voiceBody.Children.Add(RemCheck("默认启用", cfg.VoiceDefault, v => Reminders.Instance.Set(c => c.VoiceDefault = v)));
+        voiceBody.Children.Add(RemLabel("语音引擎"));
+        var engines = new[] { "EdgeTTS", "系统 TTS" };
+        voiceBody.Children.Add(RemCombo(engines, cfg.VoiceEngine == "sapi" ? 1 : 0, i =>
+        {
+            Reminders.Instance.Set(c =>
+            {
+                c.VoiceEngine = i == 1 ? "sapi" : "edge";
+                c.VoiceName = "";
+            });
+            GoToPage("reminder");
+        }));
+        var engineKey = cfg.VoiceEngine == "sapi" ? "sapi" : "edge";
+        voiceBody.Children.Add(RemLabel(engineKey == "edge" ? "EdgeTTS 说话人" : "系统语音"));
+        var voices = Tts.Voices(engineKey);
+        var voiceIndex = voices.IndexOf(cfg.VoiceName);
+        voiceBody.Children.Add(RemCombo(voices.ToArray(), voiceIndex < 0 ? 0 : voiceIndex, i =>
+        {
+            Reminders.Instance.Set(c => c.VoiceName = i < voices.Count ? voices[i] : "");
+            Reminders.Instance.SpeakText(string.IsNullOrWhiteSpace(cfg.VoiceTest) ? "测试一下声音" : cfg.VoiceTest);
+        }));
+        // 只有 EdgeTTS 需要这句提示，系统语音不适用，就不显示
+        if (engineKey == "edge")
+            voiceBody.Children.Add(RemWrap("注意：EdgeTTS需要联网工作，并且可能存在一定延迟。", 11, P.TextMuted));
+        voiceBody.Children.Add(RemLabel("语音音量"));
+        voiceBody.Children.Add(RemSlider(0, 100, cfg.VoiceVolume, v => Reminders.Instance.Set(c => c.VoiceVolume = Math.Round(v))));
+        voiceBody.Children.Add(RemLabel("测试朗读文本"));
+        var testBox = new TextBox { Text = cfg.VoiceTest, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Stretch };
+        testBox.TextChanged += (_, _) => Reminders.Instance.Set(c => c.VoiceTest = testBox.Text ?? "");
+        voiceBody.Children.Add(testBox);
+        var tryRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 4, 0, 0) };
+        tryRow.Children.Add(TextButton("测试语音", () =>
+            Reminders.Instance.SpeakText(string.IsNullOrWhiteSpace(cfg.VoiceTest) ? "测试一下声音" : cfg.VoiceTest)));
+        voiceBody.Children.Add(tryRow);
+        cards.Children.Add(voiceCard);
+
+        // ② 强调特效
+        var fxCard = RemExpander("\uE8F1", "启用提醒强调特效", "启用后，发出提醒时会播放全屏强调特效。",
+            cfg.Effect, v => Reminders.Instance.Set(c => c.Effect = v), out var fxBody);
+        fxBody.Children.Add(RemCheck("默认启用", cfg.EffectDefault, v => Reminders.Instance.Set(c => c.EffectDefault = v)));
+        fxBody.Children.Add(RemLabel("提醒特效渲染精度"));
+        fxBody.Children.Add(RemSlider(0, 100, cfg.EffectQuality, v => Reminders.Instance.Set(c => c.EffectQuality = Math.Round(v))));
+        fxBody.Children.Add(RemWrap("提醒特效渲染时的精度，使用较低的精度性能可以获得较好的性能。", 11, P.TextMuted));
+        cards.Children.Add(fxCard);
+
+        // ③ 音效
+        var sndCard = RemExpander("\uE8D6", "启用提醒音效", "启用后，发出提醒时会播放音效。",
+            cfg.Sound, v => Reminders.Instance.Set(c => c.Sound = v), out var sndBody);
+        sndBody.Children.Add(RemCheck("默认启用", cfg.SoundDefault, v => Reminders.Instance.Set(c => c.SoundDefault = v)));
+        sndBody.Children.Add(RemLabel("音效音量"));
+        sndBody.Children.Add(RemSlider(0, 100, cfg.SoundVolume, v => Reminders.Instance.Set(c => c.SoundVolume = Math.Round(v))));
+        sndBody.Children.Add(RemLabel("自定义音效"));
+        var sndRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var sndBox = new TextBox
+        {
+            Text = cfg.SoundPath,
+            Watermark = "（默认音效）",
+            FontSize = 12,
+            Width = 260
+        };
+        sndBox.TextChanged += (_, _) => Reminders.Instance.Set(c => c.SoundPath = sndBox.Text ?? "");
+        sndRow.Children.Add(sndBox);
+        sndRow.Children.Add(TextButton("选择文件", async () =>
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+            {
+                Title = "选择提醒音效",
+                AllowMultiple = false,
+                FileTypeFilter = new[] { new Avalonia.Platform.Storage.FilePickerFileType("音频") { Patterns = new[] { "*.wav", "*.mp3" } } }
+            });
+            var path = files.FirstOrDefault()?.TryGetLocalPath();
+            if (string.IsNullOrEmpty(path)) return;
+            Reminders.Instance.Set(c => c.SoundPath = path);
+            GoToPage("reminder");
+        }));
+        sndBody.Children.Add(sndRow);
+        cards.Children.Add(sndCard);
+
+        // ④ 置顶
+        var topCard = RemExpander("\uE74A", "置顶提醒", "在发出提醒时强制显示并置顶主界面。",
+            cfg.Topmost, v => Reminders.Instance.Set(c => c.Topmost = v), out var topBody);
+        topBody.Children.Add(RemCheck("默认启用", cfg.TopmostDefault, v => Reminders.Instance.Set(c => c.TopmostDefault = v)));
+        cards.Children.Add(topCard);
+
+        var board = new Grid { ColumnDefinitions = new ColumnDefinitions("470,16,*") };
+        board.Children.Add(cards);
+        Grid.SetColumn(cards, 0);
+        var empty = BuildPreviewEmpty();
+        board.Children.Add(empty);
+        Grid.SetColumn(empty, 2);
+        return board;
+    }
+
+    // ---- 提醒页小零件 ----
+
+    private Border RemCard(Control child, Thickness padding) => new()
+    {
+        CornerRadius = new CornerRadius(8),
+        Background = StpTheme.Brush(P.SurfaceAlt),
+        BorderBrush = StpTheme.Brush(P.Border),
+        BorderThickness = new Thickness(1),
+        Padding = padding,
+        Child = child
+    };
+
+    private Control RemGlyph(string glyph, double size) => new TextBlock
+    {
+        Text = glyph,
+        FontFamily = Ui.GlyphFont,
+        FontSize = size,
+        Foreground = StpTheme.Brush(P.Text),
+        VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Left
+    };
+
+    private TextBlock RemWrap(string text, double size, Color color, double maxWidth = 0)
+    {
+        var tb = new TextBlock
+        {
+            Text = text,
+            FontSize = size,
+            Foreground = StpTheme.Brush(color),
+            TextWrapping = TextWrapping.Wrap
+        };
+        if (maxWidth > 0) tb.MaxWidth = maxWidth;
+        return tb;
+    }
+
+    private TextBlock RemLabel(string text) => Ui.Label(text, 12.5, StpTheme.Brush(P.Text));
+
+    private Control RemSwitch(bool value, Action<bool> onChange)
+    {
+        var sw = new ToggleSwitch
+        {
+            IsChecked = value,
+            OnContent = "开",
+            OffContent = "关",
+            FontSize = 12,
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        sw.IsCheckedChanged += (_, _) => onChange(sw.IsChecked == true);
+        return sw;
+    }
+
+    private Control RemCheck(string text, bool value, Action<bool> onChange)
+    {
+        var c = new CheckBox { Content = text, IsChecked = value, FontSize = 12.5 };
+        c.IsCheckedChanged += (_, _) => onChange(c.IsChecked == true);
+        return c;
+    }
+
+    private Control RemCombo(string[] items, int selected, Action<int> onChange)
+    {
+        var combo = new ComboBox
+        {
+            ItemsSource = items,
+            SelectedIndex = Math.Clamp(selected, 0, Math.Max(0, items.Length - 1)),
+            FontSize = 12,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MaxWidth = 400
+        };
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedIndex >= 0) onChange(combo.SelectedIndex);
+        };
+        return combo;
+    }
+
+    private Control RemSlider(double min, double max, double value, Action<double> onChange)
+    {
+        var s = new Slider
+        {
+            Minimum = min,
+            Maximum = max,
+            Value = Math.Clamp(value, min, max),
+            Width = 260,
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        s.ValueChanged += (_, e) => onChange(e.NewValue);
+        return s;
+    }
+
+    private Control RemIconButton(string glyph, string tip, Action click)
+    {
+        var border = new Border
+        {
+            Width = 30,
+            Height = 26,
+            CornerRadius = new CornerRadius(5),
+            Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = Ui.Glyph(glyph, 12, StpTheme.Brush(P.TextMuted))
+        };
+        ToolTip.SetTip(border, tip);
+        border.PointerEntered += (_, _) => border.Background = StpTheme.Brush(P.SurfaceHover);
+        border.PointerExited += (_, _) => border.Background = Brushes.Transparent;
+        border.PointerReleased += (_, e) => { if (e.InitialPressMouseButton == MouseButton.Left) click(); };
+        return border;
+    }
+
+    private Control RemExpander(string glyph, string title, string desc, bool value,
+        Action<bool> onChange, out StackPanel body)
+    {
+        var head = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto") };
+        head.Children.Add(RemGlyph(glyph, 17));
+
+        var text = new StackPanel { Spacing = 3, Margin = new Thickness(14, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(Ui.Label(title, 14, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        text.Children.Add(RemWrap(desc, 11.5, P.TextMuted));
+        Grid.SetColumn(text, 1);
+        head.Children.Add(text);
+
+        var sw = RemSwitch(value, onChange);
+        Grid.SetColumn(sw, 2);
+        head.Children.Add(sw);
+
+        var chevron = new TextBlock
+        {
+            Text = "\uE70D",
+            FontFamily = Ui.GlyphFont,
+            FontSize = 11,
+            Foreground = StpTheme.Brush(P.TextMuted),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var chevHost = new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(5),
+            Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = chevron
+        };
+        Grid.SetColumn(chevHost, 3);
+        head.Children.Add(chevHost);
+
+        var panel = new StackPanel
+        {
+            Spacing = 7,
+            Margin = new Thickness(50, 10, 16, 14),
+            IsVisible = SmartTeachPen.Sdk.StpUi.ExpandAllForScreenshot
+        };
+        body = panel;
+        if (SmartTeachPen.Sdk.StpUi.ExpandAllForScreenshot) chevron.Text = "\uE70E";
+
+        var stack = new StackPanel();
+        stack.Children.Add(head);
+        stack.Children.Add(panel);
+
+        var card = RemCard(stack, new Thickness(16, 12, 16, 0));
+        card.Margin = new Thickness(0, 0, 0, 8);
+
+        void Flip()
+        {
+            panel.IsVisible = !panel.IsVisible;
+            chevron.Text = panel.IsVisible ? "\uE70E" : "\uE70D";
+        }
+
+        chevHost.PointerReleased += (_, e) => { if (e.InitialPressMouseButton == MouseButton.Left) Flip(); };
+        return card;
+    }
+
+    /// <summary>CI 那种页签：选中一档是白字加粗 + 下面一条强调色短线。</summary>
+    private sealed class RemTab
+    {
+        public readonly StackPanel Host = new() { Orientation = Orientation.Horizontal };
+        private readonly TextBlock _text;
+        private readonly Border _line;
+        public Action? OnClick;
+
+        public RemTab(string title)
+        {
+            _text = new TextBlock { Text = title, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center };
+            _line = new Border
+            {
+                Height = 2,
+                Background = Brushes.Transparent,
+                CornerRadius = new CornerRadius(2),
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            var stack = new StackPanel();
+            stack.Children.Add(_text);
+            stack.Children.Add(_line);
+            Host.Children.Add(stack);
+            Host.Cursor = new Cursor(StandardCursorType.Hand);
+            Host.PointerReleased += (_, _) => OnClick?.Invoke();
+        }
+
+        public void SetActive(bool on)
+        {
+            var p = StpTheme.Current;
+            _text.Foreground = StpTheme.Brush(on ? p.Text : p.TextMuted);
+            _text.FontWeight = on ? FontWeight.SemiBold : FontWeight.Normal;
+            _line.Background = on ? StpTheme.Brush(p.Accent) : Brushes.Transparent;
+        }
     }
 
     private Control PageRollCall()
@@ -1506,16 +2473,34 @@ public sealed class SettingsWindow : Window
 
         Group("点名");
         panel.Children.Add(Row("点名展示渠道",
-            "浮窗：屏幕中间弹大卡片；STI：推到顶栏那一条，不挡课件。",
-            Combo(new[] { "浮窗点名", "STI 顶栏看板" }, _cfg.RollCallChannel == "sti" ? 1 : 0, i =>
+            "浮窗：屏幕中间弹大卡片；STI：推到顶栏那一条，不挡课件；两者都要：同一个人两边一起出。",
+            Combo(new[] { "浮窗点名", "STI 顶栏看板", "两者都要" },
+                _cfg.RollCallChannel switch { "sti" => 1, "both" => 2, _ => 0 }, i =>
             {
-                _cfg.RollCallChannel = i == 0 ? "overlay" : "sti";
+                _cfg.RollCallChannel = i switch { 1 => "sti", 2 => "both", _ => "overlay" };
                 _cfg.Save();
             })));
 
         panel.Children.Add(Row("打开点名",
             "浮层一点就出，直接抽；再点一下抽下一个。",
             TextButton("打开", () => App.Capsule?.OpenRollCall())));
+
+        _cfg.RollCallSeconds = Math.Clamp(_cfg.RollCallSeconds, 0, 15);
+        panel.Children.Add(Row("显示时长",
+            "抽完在屏幕上停几秒就自动收起，默认 3 秒；拖到 0 就一直停着只能手动关。鼠标压在卡片上时暂停计时。",
+            Slider(0, 15, _cfg.RollCallSeconds, v =>
+            {
+                _cfg.RollCallSeconds = (int)Math.Round(v);
+                _cfg.Save();
+            }, 1)));
+
+        panel.Children.Add(Row("强调特效",
+            "CI 同款：点名时从屏幕中心扩散一圈强调色的波纹，半秒散开、一秒内收干净，不挡点击。",
+            Toggle(_cfg.EmphasisEffect, on =>
+            {
+                _cfg.EmphasisEffect = on;
+                _cfg.Save();
+            })));
 
         panel.Children.Add(Row("名单文件",
             string.IsNullOrWhiteSpace(_cfg.RollCallListPath) ? "还没导入，点右边选 txt / csv。" : _cfg.RollCallListPath,
@@ -1922,40 +2907,14 @@ public sealed class SettingsWindow : Window
     private StackPanel? _pagePanel;
     private StackPanel? _sink;
 
-    private StackPanel Page(string title, string subtitle)
+    private StackPanel Page(string title, string subtitle = "")
     {
         var panel = new StackPanel { Spacing = 14 };
         var head = Ui.Label(title, 28, StpTheme.Brush(P.Text), FontWeight.Bold);
-        head.Margin = new Thickness(0, 0, 0, 2);
+        head.Margin = new Thickness(0, 0, 0, 6);
         panel.Children.Add(head);
 
-        if (!string.IsNullOrWhiteSpace(subtitle))
-        {
-            var sub = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Margin = new Thickness(0, -4, 0, 4)
-            };
-            sub.Children.Add(new TextBlock
-            {
-                Text = "\uE946",
-                FontFamily = Ui.GlyphFont,
-                FontSize = 12,
-                Foreground = StpTheme.Brush(P.TextMuted),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            sub.Children.Add(new TextBlock
-            {
-                Text = subtitle,
-                FontSize = 12.5,
-                Foreground = StpTheme.Brush(P.TextMuted),
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            panel.Children.Add(sub);
-        }
-
+        // 页面标题下面不再挂说明性副文案：CI 的页面只有标题，多出来的解释都是噪音
         _pagePanel = panel;
         _sink = null;
         return panel;
@@ -1971,39 +2930,35 @@ public sealed class SettingsWindow : Window
         _pagePanel.Spacing = 0;
 
         var rows = new StackPanel();
-        var head = new StackPanel
+
+        var head = new Grid
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 7,
-            Margin = new Thickness(2, 14, 2, 7)
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            Margin = new Thickness(14, 13, 14, 11)
         };
-        head.Children.Add(new TextBlock
-        {
-            Text = glyph,
-            FontFamily = Ui.GlyphFont,
-            FontSize = 13,
-            Foreground = StpTheme.Brush(P.TextMuted),
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        head.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontSize = 12.5,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = StpTheme.Brush(P.TextMuted),
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        _pagePanel.Children.Add(head);
+        var icon = Ui.Glyph(glyph, 13, StpTheme.Brush(P.TextMuted));
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        head.Children.Add(icon);
+        var label = Ui.Label(title, 12.5, StpTheme.Brush(P.TextMuted), FontWeight.SemiBold);
+        label.Margin = new Thickness(8, 0, 0, 0);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        head.Children.Add(label);
+        Grid.SetColumn(label, 1);
+
+        var inner = new StackPanel();
+        inner.Children.Add(head);
+        inner.Children.Add(new Border { Height = 1, Background = StpTheme.Brush(P.Border) });
+        inner.Children.Add(rows);
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(6),
-            Background = StpTheme.Brush(P.Surface),
+            CornerRadius = new CornerRadius(8),
+            Background = StpTheme.Brush(P.SurfaceAlt),
             BorderBrush = StpTheme.Brush(P.Border),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 0, 6),
+            Margin = new Thickness(0, 0, 0, 14),
             ClipToBounds = true,
-            Child = rows
+            Child = inner
         };
         _pagePanel.Children.Add(card);
         _sink = rows;
@@ -2059,9 +3014,9 @@ public sealed class SettingsWindow : Window
             };
             grid.Children.Add(icon);
 
-            var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(Ui.Label(title, 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
-            left.Children.Add(Ui.Label(desc, 11.5, StpTheme.Brush(P.TextMuted)));
+            var left = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(Ui.Label(title, 14, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+            left.Children.Add(Ui.Label(desc, 12, StpTheme.Brush(P.TextMuted)));
             grid.Children.Add(left);
             Grid.SetColumn(left, 1);
 
@@ -2077,18 +3032,17 @@ public sealed class SettingsWindow : Window
                 holder.BorderThickness = new Thickness(0, 1, 0, 0);
                 holder.BorderBrush = StpTheme.Brush(P.Border);
                 holder.Margin = new Thickness(40, 0, 0, 0);
-                holder.BorderBrush = StpTheme.Brush(P.Border);
                 holder.Padding = new Thickness(0);
-                grid.Margin = new Thickness(0, 12, 14, 12);
+                grid.Margin = new Thickness(0, 13, 14, 13);
             }
             _sink.Children.Add(holder);
             return new Border { Height = 0 }; // 真行已进分组，这里只占个位
         }
 
         var card = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var text = new StackPanel { Spacing = 2 };
-        text.Children.Add(Ui.Label(title, 13, StpTheme.Brush(P.Text), FontWeight.SemiBold));
-        text.Children.Add(Ui.Label(desc, 11.5, StpTheme.Brush(P.TextMuted)));
+        var text = new StackPanel { Spacing = 3 };
+        text.Children.Add(Ui.Label(title, 14, StpTheme.Brush(P.Text), FontWeight.SemiBold));
+        text.Children.Add(Ui.Label(desc, 12, StpTheme.Brush(P.TextMuted)));
         card.Children.Add(text);
         right.VerticalAlignment = VerticalAlignment.Center;
         card.Children.Add(right);
@@ -2103,7 +3057,7 @@ public sealed class SettingsWindow : Window
         return sw;
     }
 
-    private Control Slider(double min, double max, double value, Action<double> onChange)
+    private Control Slider(double min, double max, double value, Action<double> onChange, double tick = 0.05)
     {
         var slider = new Slider
         {
@@ -2111,7 +3065,7 @@ public sealed class SettingsWindow : Window
             Maximum = max,
             Value = value,
             Width = 210,
-            TickFrequency = 0.05,
+            TickFrequency = tick,
             IsSnapToTickEnabled = true
         };
         slider.ValueChanged += (_, e) =>
@@ -2136,6 +3090,26 @@ public sealed class SettingsWindow : Window
         };
         border.PointerReleased += (_, _) => OpenUrl(url);
         return border;
+    }
+
+    /// <summary>体检结果小胶囊：正常 / 注意 / 异常。</summary>
+    private Control PptChip(PptState state)
+    {
+        var (text, color) = state switch
+        {
+            PptState.Ok => ("正常", Color.Parse("#1F9D55")),
+            PptState.Warn => ("注意", Color.Parse("#C77700")),
+            _ => ("异常", Color.Parse("#C42B1C"))
+        };
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = StpTheme.Brush(StpTheme.WithAlpha(color, 0x22)),
+            Padding = new Thickness(10, 3),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = Ui.Label(text, 11.5, StpTheme.Brush(color), FontWeight.SemiBold)
+        };
     }
 
     private Control TextButton(string text, Action click)

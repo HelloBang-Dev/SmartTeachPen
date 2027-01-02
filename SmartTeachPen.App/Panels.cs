@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 
 namespace SmartTeachPen.App;
 
@@ -98,6 +99,11 @@ public sealed class ToolPopupWindow : Window
     private readonly StackPanel _chips = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
     private readonly WrapPanel _dots = new() { ItemWidth = 34, ItemHeight = 34, Width = 204 };
 
+    // 弹出动画：内容挂在这一层上，缩放+淡入，锚点钉在右边缘（贴着主栏的那一侧）
+    private readonly Border _host = new() { Background = Brushes.Transparent };
+    private readonly ScaleTransform _popScale = new(0.94, 0.94);
+    private DispatcherTimer? _popTimer;
+
     private Palette P => StpTheme.Current;
 
     private static readonly (string Id, string Name)[] PenTypes =
@@ -127,6 +133,10 @@ public sealed class ToolPopupWindow : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
         Width = 300;
 
+        _host.RenderTransformOrigin = new RelativePoint(1, 0.5, RelativeUnit.Relative);
+        _host.RenderTransform = _popScale;
+        _host.Opacity = 0;
+
         Rebuild();
     }
 
@@ -151,7 +161,7 @@ public sealed class ToolPopupWindow : Window
         (_dots.Parent as Panel)?.Children.Remove(_dots);
 
         var panel = _mode == "eraser" ? BuildEraser() : BuildPen();
-        Content = new Border
+        _host.Child = new Border
         {
             CornerRadius = new CornerRadius(12),
             Background = StpTheme.Brush(P.Surface),
@@ -161,6 +171,7 @@ public sealed class ToolPopupWindow : Window
             BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 8, Blur = 24, Color = P.Shadow }),
             Child = panel
         };
+        Content = _host;
     }
 
     // ---------------- 橡皮 ----------------
@@ -427,8 +438,81 @@ public sealed class ToolPopupWindow : Window
     public void ShowBeside(PixelPoint capsulePos, double capsuleWidthPx, double scaling)
     {
         Show();
-        var w = (int)(Bounds.Width * scaling);
-        Position = new PixelPoint(Math.Max(8, capsulePos.X - w - (int)(10 * scaling)), capsulePos.Y);
+        PlayOpen();
+        Place(capsulePos, scaling);
+        // 高度是 SizeToContent 算的，Show 后第一帧才准，再夹一次别让面板探出屏幕
+        Dispatcher.UIThread.Post(() => Place(capsulePos, scaling), DispatcherPriority.Loaded);
+    }
+
+    /// <summary>贴主栏左侧、竖直方向按主栏顶对齐，但不许探出工作区（主栏常在屏幕底角）。</summary>
+    private void Place(PixelPoint capsulePos, double scaling)
+    {
+        try
+        {
+            // 面板可能已经被关掉（例如刚从笔面板切到形状面板），这时候再问屏幕会抛
+            if (!IsVisible) return;
+
+            var w = (int)(Bounds.Width * scaling);
+            var h = (int)(Bounds.Height * scaling);
+            var work = new PixelRect(0, 0, 1920, 1040);
+            try
+            {
+                var limit = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+                if (limit is not null) work = limit.WorkingArea;
+            }
+            catch
+            {
+                // 窗口正在销毁，屏幕信息拿不到就用默认工作区，绝不能让这里抛到主循环
+            }
+
+            var gap = (int)(10 * scaling);
+            var x = Math.Max(work.X + 8, capsulePos.X - w - gap);
+            var y = capsulePos.Y;
+            if (h > 0 && y + h > work.Bottom - 8) y = work.Bottom - 8 - h;
+            if (y < work.Y + 8) y = work.Y + 8;
+            Position = new PixelPoint(x, y);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("收纳栏定位失败", ex);
+        }
+    }
+
+    /// <summary>
+    /// 展开动画：内容从贴主栏的右边缘往左撑开（0.94 → 1），同时淡入，
+    /// 190ms 三次缓出，跟主栏收展同一套节奏。收起（Hide）不做动画，绘制时不能多挡一帧。
+    /// </summary>
+    private void PlayOpen()
+    {
+        _popTimer?.Stop();
+        _popTimer = null;
+        if (!IsVisible) return;
+
+        _host.Opacity = 0;
+        _popScale.ScaleX = 0.94;
+        _popScale.ScaleY = 0.94;
+
+        var start = DateTime.UtcNow;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _popTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            var t = (DateTime.UtcNow - start).TotalMilliseconds / 190.0;
+            if (t >= 1 || !IsVisible)
+            {
+                timer.Stop();
+                _popTimer = null;
+                _host.Opacity = 1;
+                _popScale.ScaleX = 1;
+                _popScale.ScaleY = 1;
+                return;
+            }
+
+            var ease = 1 - Math.Pow(1 - t, 3);
+            _host.Opacity = Math.Min(1, ease * 1.7);
+            _popScale.ScaleX = _popScale.ScaleY = 0.94 + 0.06 * ease;
+        };
+        timer.Start();
     }
 }
 

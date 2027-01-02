@@ -76,6 +76,8 @@ public sealed class PluginService
         public void Speak(string text, string engine, string voice, double rate) =>
             Tts.Speak(text, (int)Math.Round(rate), voice ?? "", engine ?? "");
 
+        public IStpReminders Reminders => SmartTeachPen.App.Reminders.Instance;
+
         public void SetTheme(string variant)
         {
             App.Settings.Dark = string.Equals(variant, "dark", StringComparison.OrdinalIgnoreCase);
@@ -92,14 +94,52 @@ public sealed class PluginService
 
     public List<LoadedPlugin> Plugins { get; } = new();
 
-    public IEnumerable<StpSettingsPage> SettingsPages =>
-        Plugins.Where(p => p.Loaded).SelectMany(p => p.Instance is IStpSettingsPlugin s ? s.GetSettingsPages() : Array.Empty<StpSettingsPage>());
+    /// <summary>硬规定：每个插件自己的设置菜单最多两个，超出的丢掉并记日志，别让导航被一个插件撑爆。</summary>
+    public const int MaxSettingsPagesPerPlugin = 2;
 
-    /// <summary>带插件名的设置页：设置窗导航里按插件分组，每个插件一块自己的菜单。</summary>
+    public IEnumerable<StpSettingsPage> SettingsPages =>
+        SettingsPagesByPlugin.Select(x => x.Page);
+
+    /// <summary>带插件名的设置页：设置窗导航里按插件分组，每个插件一块自己的菜单（最多两项）。</summary>
     public IEnumerable<(string Plugin, StpSettingsPage Page)> SettingsPagesByPlugin =>
-        Plugins.Where(p => p.Loaded).SelectMany(p => p.Instance is IStpSettingsPlugin s
-            ? s.GetSettingsPages().Select(page => (p.Manifest.Name, page))
-            : Enumerable.Empty<(string, StpSettingsPage)>());
+        Plugins.Where(p => p.Loaded).SelectMany(PagesOf);
+
+    /// <summary>取某个插件要挂的设置页：自己声明的按 MaxSettingsPagesPerPlugin 截断，转发页不计名额。</summary>
+    private static IEnumerable<(string, StpSettingsPage)> PagesOf(LoadedPlugin plugin)
+    {
+        if (plugin.Instance is not IStpSettingsPlugin s) yield break;
+
+        StpSettingsPage[] list;
+        try
+        {
+            list = s.GetSettingsPages()?.ToArray() ?? Array.Empty<StpSettingsPage>();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"插件 {plugin.Manifest.Name} 取设置页失败：{ex.GetType().Name} {ex.Message}");
+            yield break;
+        }
+
+        var own = 0;
+        var dropped = new List<string>();
+        foreach (var page in list)
+        {
+            if (page is null) continue;
+            if (!page.Forwarded)
+            {
+                if (own >= MaxSettingsPagesPerPlugin)
+                {
+                    dropped.Add(page.Title);
+                    continue;
+                }
+                own++;
+            }
+            yield return (plugin.Manifest.Name, page);
+        }
+
+        if (dropped.Count > 0)
+            Log.Warn($"插件 {plugin.Manifest.Name} 设置菜单超限：已挂 {own} 个，忽略 {dropped.Count} 个（{string.Join("、", dropped)}）");
+    }
 
     public IEnumerable<StpCapsuleItem> CapsuleItems =>
         Plugins.Where(p => p.Loaded).SelectMany(p => p.Instance is IStpCapsulePlugin c ? c.GetCapsuleItems() : Array.Empty<StpCapsuleItem>());
@@ -166,6 +206,8 @@ public sealed class PluginService
             item.Instance = instance;
             item.Context = ctx;
             Log.Info($"插件已加载：{manifest.Name} {manifest.Version}（{manifest.Id}）");
+            // 插件都加载完（含 STI）就把主题色推过去；早于 STI 加载时这次是空转，ApplyTheme 还会再推
+            IslandBridge.SyncAccent();
         }
         catch (Exception ex)
         {

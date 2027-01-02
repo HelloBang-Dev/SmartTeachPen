@@ -18,3 +18,8 @@ tools/
 
 *.bak
 _tools/
+
+## 临时调试产物（拖动 trace / 核对截图 / 一次性脚本）
+drag_trace*.txt
+shot_*.png
+dragtest.ps1

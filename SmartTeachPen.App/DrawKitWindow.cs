@@ -92,7 +92,6 @@ public sealed class DrawKitWindow : Window
 
         // 小工具：一直在面板底部，跟着尺规 / 形状 / 函数一起用
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-        if (snip is not null) tools.Children.Add(SmallButton("截图", snip));
         if (freeze is not null) tools.Children.Add(SmallButton("定格", freeze));
         if (through is not null) tools.Children.Add(SmallButton("穿透", through));
         if (toggleBar is not null) tools.Children.Add(SmallButton("收纳栏", toggleBar));
@@ -143,7 +142,7 @@ public sealed class DrawKitWindow : Window
         _body.Children.Clear();
         _chips.Clear();
 
-        var grid = new UniformGrid { Columns = 3, Rows = 3 };
+        var grid = new UniformGrid { Columns = 3, Rows = 4 };
         foreach (var (kind, glyph, name) in ShapeKinds.All)
         {
             var chip = ShapeChip(kind, glyph, name);
@@ -206,14 +205,16 @@ public sealed class DrawKitWindow : Window
 
     private Border ShapeChip(ShapeKind kind, string glyph, string name)
     {
-        var stack = new StackPanel { Spacing = 3, HorizontalAlignment = HorizontalAlignment.Center };
-        stack.Children.Add(new TextBlock
+        var stack = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        // 缩略图直接按真实画法画一遍，天然居中，不再用图标字形（字形行高会整体偏上一截）
+        stack.Children.Add(new ShapeThumb
         {
-            Text = glyph,
-            FontFamily = new FontFamily("Segoe Fluent Icons,Segoe MDL2 Assets"),
-            FontSize = 16,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Foreground = StpTheme.Brush(P.Text)
+            Kind = kind,
+            Width = 46,
+            Height = 26,
+            Ink = P.Text,
+            Thickness = 1.7,
+            HorizontalAlignment = HorizontalAlignment.Center
         });
         stack.Children.Add(new TextBlock { Text = name, FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Center, Foreground = StpTheme.Brush(P.TextMuted) });
 
@@ -231,6 +232,8 @@ public sealed class DrawKitWindow : Window
         chip.PointerReleased += (_, _) =>
         {
             var next = _layer.ShapeKind == kind ? (ShapeKind?)null : kind;
+            // 选了形状就是要画：先把「形状选择」那一档退掉，否则点空白照样不落笔
+            if (next is not null) _layer.SetShapeSelect(false);
             _layer.SetShapeKind(next);
             RefreshChips();
         };
@@ -414,9 +417,18 @@ public sealed class DrawKitWindow : Window
         Position = new PixelPoint(x, y);
         Dispatcher.UIThread.Post(() =>
         {
-            var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-            if (hwnd != IntPtr.Zero) NativeMethods.BringToTop(hwnd);
-            Activate();
+            try
+            {
+                // 面板可能已被关掉（切工具、进形状选择都会 Close），这时候再碰窗口句柄会崩
+                if (!IsVisible) return;
+                var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                if (hwnd != IntPtr.Zero) NativeMethods.BringToTop(hwnd);
+                Activate();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("形状面板置顶失败", ex);
+            }
         }, DispatcherPriority.Loaded);
     }
 }

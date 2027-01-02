@@ -21,6 +21,7 @@ public sealed class AnnotationLayer : Window
     private readonly AppSettings _cfg;
     private bool _leaving;
     private bool _clickThrough;
+    private int _shapePresence;
 
     public event Action? ClosedByUser;
 
@@ -52,6 +53,14 @@ public sealed class AnnotationLayer : Window
         _cfg = cfg;
         _ink.PenWidthChanged += w => PenWidthChanged?.Invoke(w);
         _shapes = new ShapeLayer();
+        // 画布上有图形 / 没有图形切换时才通知宿主：主栏要靠它决定「形状选择」这颗粒子出不出
+        _shapes.Changed += () =>
+        {
+            var has = _shapes.Count > 0 ? 1 : 0;
+            if (has == _shapePresence) return;
+            _shapePresence = has;
+            ShapePresenceChanged?.Invoke();
+        };
         _ruler = new RulerOverlay(cfg);
         _ink.Ruler = _ruler;
         _ink.Shapes = _shapes;
@@ -232,6 +241,8 @@ public sealed class AnnotationLayer : Window
     {
         // 只收起来、不销毁窗口：同一块画布、同一批笔迹下次直接用。
         // 以前每次退出都 Close()，再进批注要重建一块全屏半透明大窗，切来切去就是卡顿的来源。
+        // 形状选择是「这一档」的临时状态，退出批注必须清掉，否则下次进批注点空白画不出来。
+        _ink.ShapeSelectOnly = false;
         _leaving = true;
         Hide();
     }
@@ -241,7 +252,6 @@ public sealed class AnnotationLayer : Window
     public void Redo() => _ink.Redo();
 
     public void Clear() => _ink.Clear();
-
     public void SetEraser(bool on) => _ink.SetEraser(on);
 
     public int StrokeCount => _ink.StrokeCount;
@@ -270,7 +280,25 @@ public sealed class AnnotationLayer : Window
     public void SetShapeKind(ShapeKind? kind)
     {
         _shapes.SetActive(kind);
+        // 选了具体形状去画 = 自动退出「形状选择」这一档，免得两种意图打架
+        if (kind is not null) _ink.ShapeSelectOnly = false;
+        ToolChanged?.Invoke();
     }
+
+    /// <summary>
+    /// 形状选择模式：画布上只认图形，点空白不落笔。
+    /// 主栏那颗「形状选择」按下去就进这个模式，专门挑 / 拖已经画好的形状。
+    /// </summary>
+    public void SetShapeSelect(bool on)
+    {
+        _ink.ShapeSelectOnly = on;
+        if (on) _shapes.SetActive(null);
+    }
+
+    public bool ShapeSelect => _ink.ShapeSelectOnly;
+
+    /// <summary>画布上「有图形 / 没图形」发生切换时触发（主栏据此显隐「形状选择」）。</summary>
+    public event Action? ShapePresenceChanged;
 
     public ShapeKind? ShapeKind => _shapes.ActiveKind;
 
