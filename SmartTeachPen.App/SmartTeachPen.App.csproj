@@ -21,6 +21,8 @@
     <PublishSingleFile Condition="'$(PublishSingleFile)' == ''">false</PublishSingleFile>
     <InvariantGlobalization>false</InvariantGlobalization>
     <UserSecretsId>8e052d24-ae52-401b-9306-d662539e2361</UserSecretsId>
+    <!-- 在 Linux / macOS 上编 net10.0 目标时，工程里还挂着 Windows TFM，restore 阶段必须放行，否则报 NETSDK1100 -->
+    <EnableWindowsTargeting Condition="'$(OS)' != 'Windows_NT'">true</EnableWindowsTargeting>
   </PropertyGroup>
 
   <ItemGroup>
