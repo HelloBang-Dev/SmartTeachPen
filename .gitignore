@@ -23,3 +23,7 @@ _tools/
 drag_trace*.txt
 shot_*.png
 dragtest.ps1
+
+## 签名私钥（绝不入库）
+certs/
+*.pfx
