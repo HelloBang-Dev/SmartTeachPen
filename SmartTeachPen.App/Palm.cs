@@ -22,7 +22,7 @@ public static class ScreenMm
         HeightMm = 0;
         FromEdid = false;
 
-        if (TryEdid(out var w, out var h))
+        if (PlatformBridge.IsWindows && TryEdid(out var w, out var h))
         {
             WidthMm = w;
             HeightMm = h;
@@ -31,10 +31,15 @@ public static class ScreenMm
         else
         {
             // 退回系统估算值：偏大但比例还对，手掌判定用「半径相对比例」也能用
-            var dc = GetDC(IntPtr.Zero);
-            var gw = GetDeviceCaps(dc, 4);   // HORZSIZE
-            var gh = GetDeviceCaps(dc, 6);   // VERTSIZE
-            ReleaseDC(IntPtr.Zero, dc);
+            var gw = 0;
+            var gh = 0;
+            if (PlatformBridge.IsWindows)
+            {
+                var dc = GetDC(IntPtr.Zero);
+                gw = GetDeviceCaps(dc, 4);   // HORZSIZE
+                gh = GetDeviceCaps(dc, 6);   // VERTSIZE
+                ReleaseDC(IntPtr.Zero, dc);
+            }
             if (gw > 50 && gh > 50)
             {
                 WidthMm = gw;

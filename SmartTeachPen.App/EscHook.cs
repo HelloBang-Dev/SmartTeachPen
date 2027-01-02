@@ -36,6 +36,7 @@ public sealed class EscHook : IDisposable
     public void Install()
     {
         if (_handle != IntPtr.Zero) return;
+        if (!PlatformBridge.IsWindows) { PlatformBridge.Unsupported("全局 Esc 钩子（依赖原生窗口焦点走 KeyDown）"); return; }
         _proc = Callback;
         _handle = SetWindowsHookEx(WhKeyboardLl, _proc, GetModuleHandle(null), 0);
         if (_handle == IntPtr.Zero) Log.Info("Esc 钩子安装失败：" + Marshal.GetLastWin32Error());

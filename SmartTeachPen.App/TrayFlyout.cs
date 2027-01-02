@@ -109,7 +109,9 @@ public sealed class TrayFlyout : Window
 
     private void Place()
     {
-        if (!GetCursorPos(out var p)) return;
+        // 非 Windows 没有全局光标查询，直接贴右下角托盘区
+        var p = default(WinPoint);
+        var hasCursor = PlatformBridge.IsWindows && GetCursorPos(out p);
         var scr = Screens.Primary ?? Screens.All.FirstOrDefault();
         var s = scr?.Scaling ?? 1;
         if (s <= 0) s = 1;
@@ -118,8 +120,8 @@ public sealed class TrayFlyout : Window
         var h = (int)Math.Ceiling(Math.Max(Bounds.Height, 120) * s);
         // 锚点：鼠标在屏幕右下角（托盘区）就用鼠标，否则一律贴右下角托盘上方，
         // 免得菜单跟着鼠标漂到屏幕左边去。
-        var cx = p.X;
-        var cy = p.Y;
+        var cx = hasCursor ? p.X : wa.X + wa.Width - 8;
+        var cy = hasCursor ? p.Y : wa.Y + wa.Height - 8;
         var nearTray = cy > wa.Y + wa.Height * 0.7 && cx > wa.X + wa.Width * 0.5;
         if (!nearTray)
         {
@@ -142,7 +144,7 @@ public sealed class TrayFlyout : Window
         }
         x = Math.Clamp(x, wa.X + 8, Math.Max(wa.X + 8, wa.X + wa.Width - w - 8));
         y = Math.Clamp(y, wa.Y + 8, Math.Max(wa.Y + 8, wa.Y + wa.Height - h - 8));
-        if (TryGetPlatformHandle() is { Handle: var hwnd } && hwnd != IntPtr.Zero)
+        if (PlatformBridge.IsWindows && TryGetPlatformHandle() is { Handle: var hwnd } && hwnd != IntPtr.Zero)
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         else
             Position = new PixelPoint(x, y);

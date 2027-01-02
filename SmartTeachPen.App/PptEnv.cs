@@ -38,6 +38,7 @@ public static class PptEnv
     /// <summary>体检四项：Office COM / WPS COM / 管理员运行标志 / Flash 控件。</summary>
     public static List<PptCheck> Scan()
     {
+        if (!PlatformBridge.IsWindows) return new();
         var list = new List<PptCheck>();
 
         var office = ProbeCom(OfficeProgId);
@@ -124,6 +125,7 @@ public static class PptEnv
     /// <summary>AppCompatFlags\Layers 里跟 PPT 有关的 RUNASADMIN 条目（当前用户 + 本机）。</summary>
     public static List<(string Hive, string Name, string Data)> LayerEntries()
     {
+        if (!PlatformBridge.IsWindows) return new();
         var hits = new List<(string, string, string)>();
         foreach (var (hive, root, path) in new[]
         {

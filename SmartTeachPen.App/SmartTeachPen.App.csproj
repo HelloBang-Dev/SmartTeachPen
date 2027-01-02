@@ -1,16 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows10.0.19041</TargetFramework>
+    <!-- Windows 走完整原生能力；其余平台同一份源码编成 net10.0，缺的原生特性由 PlatformBridge 降级 -->
+    <TargetFrameworks>net10.0-windows10.0.19041;net10.0</TargetFrameworks>
+    <OutputType Condition="'$(TargetFramework)' == 'net10.0-windows10.0.19041'">WinExe</OutputType>
+    <OutputType Condition="'$(TargetFramework)' != 'net10.0-windows10.0.19041'">Exe</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <AssemblyName>SmartTeachPen</AssemblyName>
     <RootNamespace>SmartTeachPen.App</RootNamespace>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets\AppLogo.ico</ApplicationIcon>
-    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest Condition="'$(TargetFramework)' == 'net10.0-windows10.0.19041'">app.manifest</ApplicationManifest>
+    <ApplicationIcon Condition="'$(TargetFramework)' == 'net10.0-windows10.0.19041'">Assets\AppLogo.ico</ApplicationIcon>
+    <BuiltInComInteropSupport Condition="'$(TargetFramework)' == 'net10.0-windows10.0.19041'">true</BuiltInComInteropSupport>
     <Version>1.1.1</Version>
     <InformationalVersion>1.1.01 Preview</InformationalVersion>
     <Product>SmartTeachPen</Product>
@@ -30,6 +32,10 @@
     <PackageReference Include="FluentAvaloniaUI" Version="2.4.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="6.0.1" />
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <!-- 注册表类型在 net10.0 目标里不在框架内，引用后 Windows 之外调用由 PlatformBridge 拦掉 -->
+    <PackageReference Include="Microsoft.Win32.Registry" Version="5.0.0" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <!-- SoundPlayer 在 net10.0 里被移出框架；非 Windows 上构造即抛，已被上层 catch -->
+    <PackageReference Include="System.Windows.Extensions" Version="10.0.0" Condition="'$(TargetFramework)' == 'net10.0'" />
   </ItemGroup>
 
   <ItemGroup>
