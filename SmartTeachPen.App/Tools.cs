@@ -45,7 +45,7 @@ public static class ScreenCapture
     public static CapturedShot? Capture(PixelRect area)
     {
         if (area.Width <= 0 || area.Height <= 0) return null;
-        if (!PlatformBridge.IsWindows) { PlatformBridge.Unsupported("GDI 抓屏（批注底图改用透明覆盖层）"); return null; }
+        if (!PlatformBridge.IsWindows) return PlatformUnixScreen.Capture(area);
 
         var screenDc = GetDC(IntPtr.Zero);
         if (screenDc == IntPtr.Zero) return null;

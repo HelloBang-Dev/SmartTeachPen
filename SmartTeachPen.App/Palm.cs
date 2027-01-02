@@ -22,6 +22,19 @@ public static class ScreenMm
         HeightMm = 0;
         FromEdid = false;
 
+        // Linux/macOS 直接用 X11 或 CoreGraphics 报的物理尺寸，不用走 EDID
+        if (!PlatformBridge.IsWindows)
+        {
+            var (mw, mh) = PlatformBridge.IsMacOS ? PlatformMac.ScreenMm() : PlatformX11.ScreenMm();
+            if (mw > 20 && mh > 20)
+            {
+                WidthMm = mw;
+                HeightMm = mh;
+                FromEdid = true;
+                return;
+            }
+        }
+
         if (PlatformBridge.IsWindows && TryEdid(out var w, out var h))
         {
             WidthMm = w;

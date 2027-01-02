@@ -10,20 +10,25 @@ public static class ShortcutService
 
     public static bool CreateDesktopShortcut()
     {
+        if (!PlatformBridge.IsWindows) return PlatformUnixShortcuts.CreateDesktopShortcut(AppPaths.AppExe);
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         return MakeShortcut(Path.Combine(desktop, $"{AppName}.lnk"), "SmartTeachPen 教学批注");
     }
 
-    public static string DesktopLink =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), $"{AppName}.lnk");
+    public static string DesktopLink => PlatformBridge.IsWindows
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), $"{AppName}.lnk")
+        : PlatformUnixShortcuts.DesktopLink;
 
-    public static string StartMenuLink =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), $"{AppName}.lnk");
+    public static string StartMenuLink => PlatformBridge.IsWindows
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), $"{AppName}.lnk")
+        : PlatformUnixShortcuts.StartMenuLink;
 
     public static bool DesktopShortcutExists => File.Exists(DesktopLink);
     public static bool StartMenuShortcutExists => File.Exists(StartMenuLink);
 
-    public static bool CreateStartMenuShortcut() => MakeShortcut(StartMenuLink, "SmartTeachPen 教学批注");
+    public static bool CreateStartMenuShortcut() => PlatformBridge.IsWindows
+        ? MakeShortcut(StartMenuLink, "SmartTeachPen 教学批注")
+        : PlatformUnixShortcuts.CreateStartMenuShortcut(AppPaths.AppExe);
 
     public static bool RemoveShortcut(string path)
     {
@@ -70,6 +75,7 @@ public static class ShortcutService
 
     public static bool IsUrlProtocolRegistered()
     {
+        if (!PlatformBridge.IsWindows) return PlatformUnixShortcuts.IsUrlProtocolRegistered();
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey($@"{SchemeKey}\shell\open\command");
@@ -80,6 +86,7 @@ public static class ShortcutService
 
     public static bool RegisterUrlProtocol()
     {
+        if (!PlatformBridge.IsWindows) return PlatformUnixShortcuts.RegisterUrlProtocol(AppPaths.AppExe);
         try
         {
             using var root = Registry.CurrentUser.CreateSubKey(SchemeKey);
@@ -105,6 +112,7 @@ public static class ShortcutService
 
     public static bool UnregisterUrlProtocol()
     {
+        if (!PlatformBridge.IsWindows) return PlatformUnixShortcuts.UnregisterUrlProtocol();
         try
         {
             Registry.CurrentUser.DeleteSubKeyTree(SchemeKey, throwOnMissingSubKey: false);
@@ -120,6 +128,7 @@ public static class ShortcutService
 
     public static bool SetAutoStart(bool on)
     {
+        if (!PlatformBridge.IsWindows) return PlatformUnixShortcuts.SetAutoStart(on, AppPaths.AppExe);
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true) ?? Registry.CurrentUser.CreateSubKey(RunKey);
@@ -140,6 +149,7 @@ public static class ShortcutService
 
     public static bool IsAutoStartOn()
     {
+        if (!PlatformBridge.IsWindows) return PlatformUnixShortcuts.IsAutoStartOn();
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey);

@@ -28,7 +28,13 @@ internal static class NativeMethods
     /// <summary>抢前台并拿键盘焦点，批注层的 Esc 才收得到。</summary>
     public static void TakeFocus(IntPtr hwnd)
     {
-        if (!PlatformBridge.IsWindows || hwnd == IntPtr.Zero) return;
+        if (hwnd == IntPtr.Zero) return;
+        if (!PlatformBridge.IsWindows)
+        {
+            if (PlatformBridge.IsLinux) PlatformX11.TakeFocus(hwnd);
+            else if (PlatformBridge.IsMacOS) PlatformMac.Raise(hwnd);
+            return;
+        }
         SetForegroundWindow(hwnd);
     }
 
@@ -84,7 +90,12 @@ internal static class NativeMethods
 
     /// <summary>光标所在的物理像素坐标；拿不到时返回 null。</summary>
     public static PixelPoint? Cursor()
-        => PlatformBridge.IsWindows && GetCursorPos(out var p) ? new PixelPoint(p.X, p.Y) : (PixelPoint?)null;
+    {
+        if (PlatformBridge.IsWindows)
+            return GetCursorPos(out var p) ? new PixelPoint(p.X, p.Y) : (PixelPoint?)null;
+        if (PlatformBridge.IsMacOS) return PlatformMac.Cursor();
+        return PlatformX11.Cursor();
+    }
 
     /// <summary>
     /// 当前正在处理的那条鼠标/触摸消息产生时的**屏幕物理像素**坐标。
@@ -116,7 +127,11 @@ internal static class NativeMethods
     /// </summary>
     public static bool Presenting()
     {
-        if (!PlatformBridge.IsWindows) return false;
+        if (!PlatformBridge.IsWindows)
+        {
+            if (PlatformBridge.IsMacOS) return PlatformMac.IsPresenting();
+            return PlatformBridge.IsLinux && PlatformX11.IsPresenting();
+        }
         var fg = ForegroundClass();
         if (fg == "screenClass" || fg == "PPFrame") return true;
 
@@ -145,21 +160,36 @@ internal static class NativeMethods
     /// <summary>把窗口压到最顶层组里的最上面。</summary>
     public static void BringToTop(IntPtr hwnd)
     {
-        if (!PlatformBridge.IsWindows) { PlatformBridge.Unsupported("置顶（BringToTop）"); return; }
+        if (!PlatformBridge.IsWindows)
+        {
+            if (PlatformBridge.IsLinux) PlatformX11.SetTopmost(hwnd, true);
+            else if (PlatformBridge.IsMacOS) PlatformMac.SetTopmost(hwnd, true);
+            return;
+        }
         SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
     }
 
     /// <summary>把窗口请出最顶层组：从此它压不住任何置顶窗（比如设置页）。</summary>
     public static void MakeNotTopmost(IntPtr hwnd)
     {
-        if (!PlatformBridge.IsWindows) return;
+        if (!PlatformBridge.IsWindows)
+        {
+            if (PlatformBridge.IsLinux) PlatformX11.SetTopmost(hwnd, false);
+            else if (PlatformBridge.IsMacOS) PlatformMac.SetTopmost(hwnd, false);
+            return;
+        }
         SetWindowPos(hwnd, HwndNotTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
     }
 
     /// <summary>置底：先退出最顶层组，再压到同级窗口的最下面（设置页打开期间用）。</summary>
     public static void SendToBottom(IntPtr hwnd)
     {
-        if (!PlatformBridge.IsWindows) return;
+        if (!PlatformBridge.IsWindows)
+        {
+            if (PlatformBridge.IsLinux) PlatformX11.Lower(hwnd);
+            else if (PlatformBridge.IsMacOS) PlatformMac.Lower(hwnd);
+            return;
+        }
         SetWindowPos(hwnd, HwndNotTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
         SetWindowPos(hwnd, HwndBottom, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
     }
@@ -167,7 +197,12 @@ internal static class NativeMethods
     /// <summary>鼠标穿透：打开后这一层的点击会落到下面的窗口。</summary>
     public static void SetClickThrough(IntPtr hwnd, bool on)
     {
-        if (!PlatformBridge.IsWindows) { PlatformBridge.Unsupported("鼠标穿透（SetClickThrough）"); return; }
+        if (!PlatformBridge.IsWindows)
+        {
+            if (PlatformBridge.IsLinux) PlatformX11.SetClickThrough(hwnd, on);
+            else if (PlatformBridge.IsMacOS) PlatformMac.SetClickThrough(hwnd, on);
+            return;
+        }
         var ex = GetWindowLong(hwnd, GwlExStyle);
         var next = on ? ex | WsExTransparent | WsExLayered : ex & ~WsExTransparent;
         if (next != ex) SetWindowLong(hwnd, GwlExStyle, next);
@@ -176,7 +211,12 @@ internal static class NativeMethods
     /// <summary>只开点击穿透，不动 WS_EX_LAYERED：瞬时特效窗用这个，免得整窗脱离普通绘制。</summary>
     public static void SetTransparentOnly(IntPtr hwnd, bool on)
     {
-        if (!PlatformBridge.IsWindows) return;
+        if (!PlatformBridge.IsWindows)
+        {
+            if (PlatformBridge.IsLinux) PlatformX11.SetClickThrough(hwnd, on);
+            else if (PlatformBridge.IsMacOS) PlatformMac.SetClickThrough(hwnd, on);
+            return;
+        }
         var ex = GetWindowLong(hwnd, GwlExStyle);
         var next = on ? ex | WsExTransparent : ex & ~WsExTransparent;
         if (next != ex) SetWindowLong(hwnd, GwlExStyle, next);

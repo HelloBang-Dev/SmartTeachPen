@@ -27,3 +27,6 @@ dragtest.ps1
 ## 签名私钥（绝不入库）
 certs/
 *.pfx
+
+## 多平台交叉发布产物
+out/

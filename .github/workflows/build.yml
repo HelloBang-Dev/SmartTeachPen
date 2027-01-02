@@ -1,0 +1,87 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish single-file exe
+        run: >
+          dotnet publish SmartTeachPen.App/SmartTeachPen.App.csproj
+          -f net10.0-windows10.0.19041 -c Release -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -o out/win-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-x64
+          path: out/win-x64
+
+  linux:
+    name: Linux x64 (.deb)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build (non-Windows TFM)
+        run: dotnet build SmartTeachPen.App/SmartTeachPen.App.csproj -f net10.0 -c Release
+      - name: Publish
+        run: >
+          dotnet publish SmartTeachPen.App/SmartTeachPen.App.csproj
+          -f net10.0 -c Release -r linux-x64
+          --self-contained true
+          -o out/linux-x64
+      - name: Pack .deb
+        run: |
+          chmod +x build/linux/build-deb.sh
+          bash build/linux/build-deb.sh out/linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/*.deb
+
+  macos:
+    name: macOS (arm64 / x64)
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        rid: [ osx-arm64, osx-x64 ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build (non-Windows TFM)
+        run: dotnet build SmartTeachPen.App/SmartTeachPen.App.csproj -f net10.0 -c Release
+      - name: Publish
+        run: >
+          dotnet publish SmartTeachPen.App/SmartTeachPen.App.csproj
+          -f net10.0 -c Release -r ${{ matrix.rid }}
+          --self-contained true
+          -o out/${{ matrix.rid }}
+      - name: Bundle .app
+        run: |
+          chmod +x build/macos/make-app.sh
+          bash build/macos/make-app.sh out/${{ matrix.rid }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.rid }}
+          path: dist/*.zip

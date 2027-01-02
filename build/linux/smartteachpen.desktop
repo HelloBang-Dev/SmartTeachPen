@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=SmartTeachPen
+Name[zh_CN]=SmartTeachPen 教学批注
+GenericName=Screen Annotation
+Comment=Classroom screen annotation and teaching toolkit
+Comment[zh_CN]=面向教室触控大屏的屏幕批注与课堂工具
+Exec=@EXEC@
+Icon=smartteachpen
+Terminal=false
+StartupNotify=false
+StartupWMClass=SmartTeachPen
+Categories=Education;Graphics;
+Keywords=annotation;teaching;白板;批注;
