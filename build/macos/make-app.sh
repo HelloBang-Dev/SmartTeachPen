@@ -46,6 +46,14 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <!-- 全局按键监听需要辅助功能授权 -->
   <key>NSAppleEventsUsageDescription</key>
   <string>用于与 PowerPoint / WPS 放映状态联动。</string>
+  <!-- URL 协议 smartteachpen:// 交给本应用，macOS 上只能在这里声明，运行时注册不了 -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>$BUNDLE_ID</string>
+      <key>CFBundleURLSchemes</key><array><string>smartteachpen</string></array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF

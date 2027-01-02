@@ -13,3 +13,4 @@ StartupNotify=false
 StartupWMClass=SmartTeachPen
 Categories=Education;Graphics;
 Keywords=annotation;teaching;白板;批注;
+MimeType=x-scheme-handler/smartteachpen;
