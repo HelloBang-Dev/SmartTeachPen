@@ -17,8 +17,9 @@ public sealed class Stroke
     public required IBrush Brush { get; init; }
     public required double Width { get; init; }
 
-    /// <summary>渲染缓存：整笔合并成几条路径（同宽段合并），不用每帧逐线段重画。</summary>
-    public List<(Geometry Geo, double W)>? Paths { get; set; }
+    /// <summary>渲染缓存：整笔合并成几条路径（同宽段合并），连同画这几条路径的画笔一起缓存。
+    /// 画笔缓存在这里是为了不再每帧 new Pen —— 满屏千笔时那是每帧上千次分配，GC 一顿一顿的就是它。</summary>
+    public List<(Geometry Geo, Pen Pen)>? Paths { get; set; }
 
     /// <summary>命中预筛用的包围盒（第一次用的时候算一次）。</summary>
     public Rect Box { get; set; }
@@ -70,8 +71,10 @@ public sealed class InkSurface : Control
 
     private void RequestErasePaint()
     {
+        // 笔少的时候没必要省，25ms 一帧跟手；笔多了才压到 40ms 保手感不顿
+        var gap = _strokes.Count > 260 ? 40 : 25;
         var now = DateTime.UtcNow;
-        if ((now - _erasePaintAt).TotalMilliseconds >= 40)
+        if ((now - _erasePaintAt).TotalMilliseconds >= gap)
         {
             _erasePaintAt = now;
             _erasePaintPending = false;
@@ -85,7 +88,7 @@ public sealed class InkSurface : Control
             _erasePaintPending = false;
             _erasePaintAt = DateTime.UtcNow;
             InvalidateVisual();
-        }, TimeSpan.FromMilliseconds(40));
+        }, TimeSpan.FromMilliseconds(gap));
     }
 
     /// <summary>滚轮调粗细后通知外面（好让主栏/气泡同步）。</summary>
@@ -931,8 +934,8 @@ public sealed class InkSurface : Control
         if (_inkTrace) Log.Info($"画布缓存折叠：{n} 笔（补画 {n - (reuse ? _cachedSet.Length : 0)}）");
     }
 
-    /// <summary>调试（--ink-erase-test）：塞完笔沿对角线扫一遍橡皮，量擦除算法本身的真实开销。</summary>
-    public void EraseScanTest()
+    /// <summary>调试（--ink-erase-test）：塞完笔沿对角线扫一遍橡皮，量擦除算法和擦除期间重绘的开销。</summary>
+    public async void EraseScanTest()
     {
         var before = _strokes.Count;
         var sw = new System.Diagnostics.Stopwatch();
@@ -948,6 +951,7 @@ public sealed class InkSurface : Control
             sw.Stop();
             total += sw.Elapsed.TotalMilliseconds;
             if (sw.Elapsed.TotalMilliseconds > max) max = sw.Elapsed.TotalMilliseconds;
+            await Task.Delay(30);   // 让渲染真的插进来，才好量"擦除中每帧"的代价
         }
         _tempErase = false;
         Log.Info($"橡皮压测：40 步横扫，算法合计 {total:0.0} ms，单步最大 {max:0.0} ms；笔数 {before} → {_strokes.Count}");
@@ -982,6 +986,21 @@ public sealed class InkSurface : Control
         return count;
     }
 
+    // 橡皮光标 / 手掌圈用的画刷和画笔：建一次反复用，别每帧 new（每帧 new 就是每帧一份垃圾）
+    private IBrush? _creamBrush, _creamDot, _palmFill;
+    private Pen? _creamPen, _palmPen;
+
+    private void EnsureCursorInk()
+    {
+        if (_creamBrush is not null) return;
+        _creamBrush = StpTheme.Brush(Color.FromArgb(196, 247, 240, 219));
+        _creamDot = StpTheme.Brush(Color.FromArgb(150, 255, 255, 255));
+        _creamPen = new Pen(StpTheme.Brush(Color.FromArgb(235, 197, 184, 152)), 1.6);
+        _palmFill = StpTheme.Brush(Color.FromArgb(38, 255, 255, 255));
+        _palmPen = new Pen(StpTheme.Brush(Color.FromArgb(150, 255, 255, 255)), 1.5,
+            new DashStyle(new double[] { 5, 4 }, 0));
+    }
+
     public override void Render(DrawingContext context)
     {
         var traceT0 = _inkTrace ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
@@ -1007,8 +1026,10 @@ public sealed class InkSurface : Control
                 if (CacheUsable(cacheScale, paintable))
                 {
                     _cacheMisses = 0;
-                    // 新画完的笔攒够一小批再折叠进底图，避免每笔都摊一次
-                    if (paintable - _cachedSet.Length > CacheFoldLimit) RebuildCache(cacheScale);
+                    // 新画完的笔攒够一小批再折叠进底图；而且只在手停下时折叠，
+                    // 免得折叠那次开销正好落在落笔/擦除的那一帧上，被当成"卡了一下"。
+                    if (paintable - _cachedSet.Length > CacheFoldLimit && !_drawing && !_palmErasing)
+                        RebuildCache(cacheScale);
                 }
                 else
                 {
@@ -1037,17 +1058,16 @@ public sealed class InkSurface : Control
         // 橡皮光标：米白实心 + 略深一圈边，白板 / 深色底上都看得见（以前透明填充白边，白板上等于没画）
         if (_eraser && _pointer is { } c)
         {
-            var cream = StpTheme.Brush(Color.FromArgb(196, 247, 240, 219));
-            var creamRim = StpTheme.Brush(Color.FromArgb(235, 197, 184, 152));
-            context.DrawEllipse(cream, new Pen(creamRim, 1.6), c, _cfg.EraserRadius, _cfg.EraserRadius);
+            EnsureCursorInk();
+            context.DrawEllipse(_creamBrush, _creamPen, c, _cfg.EraserRadius, _cfg.EraserRadius);
             // 圆心一点暖白，拖大面积擦的时候能盯住擦到哪一格
-            context.DrawEllipse(StpTheme.Brush(Color.FromArgb(150, 255, 255, 255)), null,
-                c, _cfg.EraserRadius * 0.28, _cfg.EraserRadius * 0.28);
+            context.DrawEllipse(_creamDot, null, c, _cfg.EraserRadius * 0.28, _cfg.EraserRadius * 0.28);
         }
 
         // 手掌擦时把当前手掌盖住的区域描出来，手一动就跟手，能看清擦到哪了
         if (_palmErasing && _palmHull.Count >= 3)
         {
+            EnsureCursorInk();
             var geo = new StreamGeometry();
             using (var g = geo.Open())
             {
@@ -1055,9 +1075,7 @@ public sealed class InkSurface : Control
                 for (var i = 1; i < _palmHull.Count; i++) g.LineTo(_palmHull[i]);
                 g.EndFigure(true);
             }
-            context.DrawGeometry(StpTheme.Brush(Color.FromArgb(38, 255, 255, 255)),
-                new Pen(StpTheme.Brush(Color.FromArgb(150, 255, 255, 255)), 1.5,
-                    new DashStyle(new double[] { 5, 4 }, 0)), geo);
+            context.DrawGeometry(_palmFill, _palmPen, geo);
         }
 
         if (_inkTrace) TrackFrame(traceT0);
@@ -1088,17 +1106,17 @@ public sealed class InkSurface : Control
             return;
         }
 
-        foreach (var (geo, w) in paths)
-            ctx.DrawGeometry(null, new Pen(s.Brush, w, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), geo);
+        foreach (var (geo, pen) in paths)
+            ctx.DrawGeometry(null, pen, geo);
     }
 
     /// <summary>
     /// 把一笔按「粗细相近」合并成少量 StreamGeometry：无压感的笔整笔一条路径，
-    /// 压感笔按粗细变化切成几段。缓存挂在 Stroke 上，一帧只建一次。
+    /// 压感笔按粗细变化切成几段。路径和画笔都挂在 Stroke 上，一帧只建一次。
     /// </summary>
-    private static List<(Geometry Geo, double W)> BuildPaths(Stroke s)
+    private static List<(Geometry Geo, Pen Pen)> BuildPaths(Stroke s)
     {
-        var list = new List<(Geometry Geo, double W)>();
+        var list = new List<(Geometry Geo, Pen Pen)>();
         StreamGeometry? geo = null;
         StreamGeometryContext? ctx = null;
         var curW = 0.0;
@@ -1114,7 +1132,8 @@ public sealed class InkSurface : Control
                     ctx = geo.Open();
                     ctx.BeginFigure(s.Points[i - 1], false);
                     curW = w;
-                    list.Add((geo, curW));
+                    list.Add((geo, new Pen(s.Brush, curW,
+                        lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round)));
                 }
                 ctx!.LineTo(s.Points[i]);
             }

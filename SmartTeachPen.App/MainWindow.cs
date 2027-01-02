@@ -162,12 +162,23 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>巡一次：保置顶 + 放映检测。</summary>
+    private int _watchTicks;
+
     private void Watch()
     {
         // 放映中主栏是收起的，这时也得继续巡，否则永远等不到放映结束
         if (!IsVisible && !_hiddenForShow) return;
-        if (!_hiddenForShow) KeepOnTop();
+        _watchTicks++;
+        var firstTick = _watchTicks == 1;
 
+        // 置顶保活不再每次心跳都做：以前每 1.6 秒对最多 6 个窗口各来一次 SetWindowPos，
+        // 等于每 1.6 秒让桌面重排一次 z 序，用户感觉就是一秒半顿一下。
+        // 现在只在批注/浮层正开着时，每 3 次心跳（≈4.8 秒）保活一次。
+        var overlaysOn = _annotating || _tools is { IsVisible: true } || _drawKit is { IsVisible: true };
+        if (!_hiddenForShow && overlaysOn && (firstTick || _watchTicks % 3 == 0)) KeepOnTop();
+
+        // 放映检测要枚举窗口，隔一次心跳做一次就够了
+        if (!firstTick && _watchTicks % 2 != 0) return;
         var presenting = NativeMethods.Presenting();
         if (presenting != _presenting) SetPresenting(presenting);
     }

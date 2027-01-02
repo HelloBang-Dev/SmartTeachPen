@@ -214,16 +214,19 @@ public sealed class AnnotationLayer : Window
     /// <summary>滚轮调了粗细：把数字回给主栏弹个提示。</summary>
     public event Action<double>? PenWidthChanged;
 
-    /// <summary>铺满主屏工作区（留任务栏），不能用 FullScreen —— 那样任务栏点不到。</summary>
+    /// <summary>
+    /// 铺满整块屏幕（含任务栏那一条）。以前按「工作区」铺，任务栏占掉的那几十像素
+    /// 就落在窗口外，鼠标到那儿画不出线 —— 批注本身是全屏置顶，任务栏在批注期间点不到是正常的。
+    /// </summary>
     public void FitToWorkArea()
     {
         var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
         if (screen is null) return;
-        var wa = screen.WorkingArea;
+        var b = screen.Bounds;
         var scale = screen.Scaling <= 0 ? 1 : screen.Scaling;
-        Width = wa.Width / scale;
-        Height = wa.Height / scale;
-        Position = new PixelPoint(wa.X, wa.Y);
+        Width = b.Width / scale;
+        Height = b.Height / scale;
+        Position = new PixelPoint(b.X, b.Y);
     }
 
     public void Enter()
