@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows10.0.19041</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -18,18 +18,26 @@
     <AssemblyTitle>SmartTeachPen</AssemblyTitle>
     <PublishSingleFile Condition="'$(PublishSingleFile)' == ''">false</PublishSingleFile>
     <InvariantGlobalization>false</InvariantGlobalization>
-    <UserSecretsId>8e052d24-ae52-401b-9306-d662539e2361</UserSecretsId>
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <!-- 不开 IL 裁剪：插件是运行时反射加载的第三方程序集，裁剪会砍掉它们依赖的 BCL 成员（实测让 CI通 与 STPPT 直接加载失败） -->
+    <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.22" />
     <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22" />
-    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.22" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.2.1" />
     <PackageReference Include="FluentAvaloniaUI" Version="2.4.1" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="6.0.1" />
-    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="NAudio.Core" Version="2.2.1" />
+    <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
+    <PackageReference Include="System.Windows.Extensions" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- NAudio 传递引入的 WinForms 框架引用，本项目不使用，剔除以免打包 22MB 的 Windows Forms -->
+    <FrameworkReference Remove="Microsoft.WindowsDesktop.App.WindowsForms" />
   </ItemGroup>
 
   <ItemGroup>
@@ -44,7 +52,13 @@
     <AvaloniaResource Include="Assets\HoYoStickers\**\*.png" />
   </ItemGroup>
 
+  <!-- 调试符号与运行时诊断组件不参与打包，运行时用不到，能省约 4.7MB -->
+  <Target Name="DropDiagnosticPayload" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <_DiagPayload Include="@(ResolvedFileToPublish)"
+                    Condition="$([System.String]::Copy('%(Filename)').StartsWith('mscordaccore')) Or $([System.String]::Copy('%(Filename)').StartsWith('mscordbi')) Or '%(Filename)' == 'Microsoft.DiaSymReader.Native.amd64'" />
+      <ResolvedFileToPublish Remove="@(_DiagPayload)" />
+    </ItemGroup>
+  </Target>
+
 </Project>
-
-
-
