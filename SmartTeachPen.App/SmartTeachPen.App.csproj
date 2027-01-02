@@ -48,6 +48,8 @@
     <AvaloniaResource Include="Assets\AppLogo.ico" />
     <AvaloniaResource Include="Assets\update_mascot.png" />
     <AvaloniaResource Include="Assets\HoYoStickers\**\*.png" />
+    <!-- 图标字体：非 Windows 上没有 Segoe Fluent Icons，用 FluentSystemIcons(MIT) 子集补位，码位与 Segoe 一致 -->
+    <AvaloniaResource Include="Assets\StpIcons.ttf" />
   </ItemGroup>
 
 </Project>

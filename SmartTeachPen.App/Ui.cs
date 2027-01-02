@@ -8,9 +8,18 @@ namespace SmartTeachPen.App;
 
 public static class Ui
 {
-    public static readonly FontFamily GlyphFont = new(PlatformBridge.IsWindows
-        ? "Segoe Fluent Icons,Segoe MDL2 Assets,Microsoft YaHei UI"
-        : "Segoe Fluent Icons,Segoe MDL2 Assets,Noto Sans Symbols 2,DejaVu Sans,Symbola,Noto Sans CJK SC");
+    /// <summary>
+    /// 图标字体：Windows 直接用系统的 Segoe Fluent Icons；macOS / Linux 上没有这个字体，
+    /// 换成内嵌的 StpIcons.ttf —— 它是 FluentSystemIcons(MIT) 的子集，码位做成与 Segoe 完全相同，
+    /// 所以三十多个文件里的 "\uE713" 这类写法一个都不用改。
+    /// 设 STP_FORCE_EMBEDDED_ICONS=1 可让 Windows 也走内嵌字体，用来验证这套字体本身。
+    /// </summary>
+    private static readonly bool UseEmbeddedIcons =
+        !PlatformBridge.IsWindows || Environment.GetEnvironmentVariable("STP_FORCE_EMBEDDED_ICONS") == "1";
+
+    public static readonly FontFamily GlyphFont = new(UseEmbeddedIcons
+        ? "avares://SmartTeachPen/Assets/StpIcons.ttf#STP Icons,Noto Sans Symbols 2,DejaVu Sans,Symbola"
+        : "Segoe Fluent Icons,Segoe MDL2 Assets,Microsoft YaHei UI");
 
     public static readonly FontFamily TextFont = new(PlatformBridge.IsWindows
         ? "Microsoft YaHei UI,Microsoft YaHei,Segoe UI"

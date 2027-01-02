@@ -1374,6 +1374,10 @@ public sealed class SettingsWindow : Window
         panel.Children.Add(Bullet("ClassIsland", "插件体系、设置页结构与提醒接口的参考实现（GPL-3.0）。", "https://github.com/ClassIsland/ClassIsland"));
         panel.Children.Add(Bullet("小米天气 API 文档", "天气字段与图标对照。", "https://zhuti.designer.xiaomi.com/docs/blog/weatherApi.html"));
         panel.Children.Add(Bullet("Avalonia · FluentAvaloniaUI", "UI 框架与控件库（MIT）。"));
+        panel.Children.Add(Bullet("Fluent System Icons",
+            "macOS / Linux 上使用的图标字形来源（MIT），已裁剪为仅含本程序用到的 68 个图标，" +
+            "码位与 Windows 的 Segoe Fluent Icons 保持一致。",
+            "https://github.com/microsoft/fluentui-system-icons"));
 
         panel.Children.Add(Ui.Label("SmartTeachPen 以 GPL-3.0 发布，可自由使用、修改与分发；分发衍生作品时请保留版权声明并同样开源。",
             11.5, StpTheme.Brush(P.TextMuted)));

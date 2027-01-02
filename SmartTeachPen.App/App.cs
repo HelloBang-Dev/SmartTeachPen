@@ -507,6 +507,44 @@ public sealed class App : Application
                 DispatcherTimer.RunOnce(() => Capsule?.ShapeSelectDebug(), TimeSpan.FromMilliseconds(2600));
             }
 
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--font-check", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--font-check 逐个码位验证图标字体（内嵌字体在 macOS/Linux 上必须全覆盖这 68 个）
+                DispatcherTimer.RunOnce(() =>
+                {
+                    try
+                    {
+                        var tf = new Avalonia.Media.Typeface(Ui.GlyphFont);
+                        if (!Avalonia.Media.FontManager.Current.TryGetGlyphTypeface(tf, out var gt))
+                        {
+                            Log.Warn($"字体检查：无法解析图标字体 {Ui.GlyphFont}");
+                            return;
+                        }
+                        uint[] codes = {
+                            0xE700,0xE706,0xE707,0xE708,0xE70D,0xE70E,0xE70F,0xE711,0xE713,0xE716,0xE71B,0xE71C,
+                            0xE71D,0xE722,0xE72A,0xE72B,0xE72E,0xE734,0xE737,0xE738,0xE739,0xE73E,0xE74A,0xE74D,
+                            0xE753,0xE75C,0xE768,0xE769,0xE76C,0xE777,0xE77B,0xE787,0xE790,0xE793,0xE7A7,0xE7C9,
+                            0xE7E8,0xE7ED,0xE7EF,0xE7F4,0xE823,0xE83F,0xE895,0xE897,0xE8A1,0xE8A5,0xE8A7,0xE8AB,
+                            0xE8B3,0xE8B7,0xE8D0,0xE8D2,0xE8D6,0xE8F1,0xE8FD,0xE916,0xE946,0xE9C8,0xE9CA,0xE9CB,
+                            0xE9CE,0xE9CF,0xE9D0,0xE9D9,0xEA3A,0xEA86,0xEA8F,0xEDA2
+                        };
+                        var miss = codes.Where(c => !gt.TryGetGlyph(c, out _)).Select(c => c.ToString("X4")).ToList();
+                        Log.Info($"字体检查：{gt.FamilyName} · 码位命中 {codes.Length - miss.Count}/{codes.Length}"
+                               + (miss.Count == 0 ? "" : " · 缺 " + string.Join(",", miss)));
+                    }
+                    catch (Exception ex) { Log.Warn($"字体检查失败：{ex.Message}"); }
+                }, TimeSpan.FromSeconds(3));
+            }
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase)))
+            {
+                // 调试用：--settings 启动后直接打开设置窗（截图核对导航图标）
+                DispatcherTimer.RunOnce(() =>
+                {
+                    try { Capsule?.OpenSettings(); } catch (Exception ex) { Log.Warn($"打开设置失败：{ex.Message}"); }
+                }, TimeSpan.FromMilliseconds(2600));
+            }
+
             if (Environment.GetCommandLineArgs().Any(a =>
                     a.Equals("--palm-test", StringComparison.OrdinalIgnoreCase) ||
                     a.Equals("--palm-draw", StringComparison.OrdinalIgnoreCase)))
