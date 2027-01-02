@@ -48,6 +48,36 @@ jobs:
           -f net10.0 -c Release -r linux-x64
           --self-contained true
           -o out/linux-x64
+      - name: 装 Xvfb 与中文字体
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb fonts-noto-cjk libfontconfig1
+      - name: 启动冒烟（Xvfb 里真跑，验内嵌图标字体）
+        run: |
+          set -uo pipefail
+          BIN=out/linux-x64/SmartTeachPen
+          chmod +x "$BIN"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            "$BIN" --skip-beta --font-check > /tmp/stp.out 2>&1 &
+          PID=$!
+          for i in $(seq 1 28); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          ALIVE=0; kill -0 $PID 2>/dev/null && ALIVE=1
+          pkill -9 -f SmartTeachPen 2>/dev/null || true
+          echo "=== 存活 28s：$ALIVE ==="
+          echo "=== stdout/stderr ==="; cat /tmp/stp.out || true
+          LOG=$(find "$HOME/.local/share" -name 'app-*.log' 2>/dev/null | head -1)
+          echo "=== 应用日志：${LOG:-未生成} ==="
+          [ -n "${LOG:-}" ] && tail -60 "$LOG" || true
+          if grep -Eq "DllNotFound|Unhandled exception|System\.TypeInitialization|Aborted \(" /tmp/stp.out; then
+            echo "::error::Linux 版启动即崩溃"; exit 1
+          fi
+          if [ -n "${LOG:-}" ]; then
+            if ! grep -q "码位命中 68/68" "$LOG"; then
+              echo "::error::内嵌图标字体没有覆盖全部 68 个码位"; exit 1
+            fi
+          else
+            echo "::error::Linux 版没有写出日志，说明主流程没走到"; exit 1
+          fi
       - name: Pack .deb
         run: |
           chmod +x build/linux/build-deb.sh
@@ -77,6 +107,34 @@ jobs:
           -f net10.0 -c Release -r ${{ matrix.rid }}
           --self-contained true
           -o out/${{ matrix.rid }}
+      - name: 启动冒烟（真 macOS runner，只判有没有崩）
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          BIN=out/${{ matrix.rid }}/SmartTeachPen
+          file "$BIN"
+          chmod +x "$BIN"
+          "$BIN" --skip-beta --font-check > /tmp/stp.out 2>&1 &
+          PID=$!
+          for i in $(seq 1 28); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          ALIVE=0; kill -0 $PID 2>/dev/null && ALIVE=1
+          kill -9 $PID 2>/dev/null || true
+          echo "=== 存活 28s：$ALIVE ==="
+          echo "=== stdout/stderr ==="; cat /tmp/stp.out || true
+          LOG=$(find "$HOME/Library/Application Support" -name 'app-*.log' 2>/dev/null | head -1)
+          echo "=== 应用日志：${LOG:-未生成} ==="
+          [ -n "${LOG:-}" ] && tail -60 "$LOG" || true
+          if grep -Eq "DllNotFound|Unhandled exception|System\.TypeInitialization|Aborted \(" /tmp/stp.out; then
+            echo "::error::macOS 版启动即崩溃"; exit 1
+          fi
+          if [ -n "${LOG:-}" ] && grep -q "字体检查" "$LOG"; then
+            grep "字体检查" "$LOG"
+            if ! grep -q "码位命中 68/68" "$LOG"; then
+              echo "::error::内嵌图标字体没有覆盖全部 68 个码位"; exit 1
+            fi
+          else
+            echo "::warning::没走到字体检查（可能 runner 无图形会话），这一步不能当通过"
+          fi
       - name: Bundle .app
         run: |
           chmod +x build/macos/make-app.sh
