@@ -121,18 +121,32 @@ public static class EdgeTts
 
     private static bool Play(byte[] mp3)
     {
-        // mp3 直接在内存里按帧解码交给 WaveOut 播，不落临时文件；上一句还在念就先掐掉
+        var path = Path.Combine(Path.GetTempPath(), $"stp-edge-{Guid.NewGuid():N}.mp3");
+        File.WriteAllBytes(path, mp3);
+
+        // mp3 得解码，用 NAudio 的 WaveOut 播；上一句还在念就先掐掉，别叠着念
         try
         {
             Stop();
-            _stream = new Mp3StreamPlayer();
-            _stream.Feed(mp3, 0, mp3.Length);
+            var reader = new NAudio.Wave.Mp3FileReader(path);
+            var output = new NAudio.Wave.WaveOutEvent();
+            output.Init(reader);
+            output.PlaybackStopped += (_, _) =>
+            {
+                try { output.Dispose(); } catch { }
+                try { reader.Dispose(); } catch { }
+                try { File.Delete(path); } catch { }
+            };
+            _output = output;
+            _reader = reader;
+            output.Play();
             Log.Info($"Edge 语音已播报（{mp3.Length / 1024} KB）");
             return true;
         }
         catch (Exception ex)
         {
             Log.Error("Edge 语音播放失败", ex);
+            try { File.Delete(path); } catch { }
             return false;
         }
     }
@@ -250,9 +264,17 @@ public static class EdgeTts
     }
 
 
+    private static NAudio.Wave.WaveOutEvent? _output;
+    private static NAudio.Wave.Mp3FileReader? _reader;
+
     /// <summary>掐掉正在念的那句（新的点名 / 关窗口时用）。</summary>
     public static void Stop()
     {
+        try { _output?.Stop(); } catch { }
+        try { _output?.Dispose(); } catch { }
+        try { _reader?.Dispose(); } catch { }
+        _output = null;
+        _reader = null;
         try { _stream?.Stop(); } catch { }
         _stream = null;
     }

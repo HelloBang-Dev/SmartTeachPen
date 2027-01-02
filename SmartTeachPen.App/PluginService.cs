@@ -212,14 +212,7 @@ public sealed class PluginService
         catch (Exception ex)
         {
             item.Error = ex.Message;
-            // 把真正缺的类型/成员写进日志，裁剪版排查插件兼容问题全靠这行
-            var detail = ex switch
-            {
-                System.Reflection.ReflectionTypeLoadException rtle =>
-                    string.Join(" | ", rtle.LoaderExceptions.Select(e => e?.Message ?? "null")),
-                _ => (ex.InnerException ?? ex).ToString()
-            };
-            Log.Error($"插件加载失败：{manifest.Id} :: {ex.GetType().Name} :: {detail}", ex);
+            Log.Error($"插件加载失败：{manifest.Id}", ex);
         }
 
         Plugins.Add(item);
