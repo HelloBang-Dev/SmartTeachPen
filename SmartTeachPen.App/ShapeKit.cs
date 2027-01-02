@@ -133,6 +133,14 @@ public sealed class ShapeObj
         if (r <= 0.2) return false;
         // 只有压到图形本身（轮廓或填充）才挖，离得远就不动
         if (!HitCircle(c, r * 0.6)) return false;
+        // 橡皮拖动时每一帧都会来一下，挨得太近的洞合并掉，不然轮廓会被切成碎渣
+        foreach (var (oc, or) in _holes)
+        {
+            var dx = c.X - oc.X;
+            var dy = c.Y - oc.Y;
+            var merge = Math.Min(r, or) * 0.55;
+            if (dx * dx + dy * dy <= merge * merge) return true;
+        }
         _holes.Add((c, r));
         return true;
     }
@@ -158,22 +166,158 @@ public sealed class ShapeObj
             return;
         }
 
-        var outline = Outline();
-        if (outline is null)
+        // 填充区域先挖洞（只铺填充、不给结果描边 —— 描边会把每个洞的边线画出来，
+        // 屏幕上就变成一圈圈红线，看着像墨迹散开）。
+        if (fill is not null)
         {
-            DrawPlain(ctx, pen, fill);
-            return;
+            var outline = Outline();
+            if (outline is not null)
+            {
+                var holes = HolesGeometry();
+                var geo = holes is null ? outline : new CombinedGeometry(GeometryCombineMode.Exclude, outline, holes);
+                ctx.DrawGeometry(fill, null, geo);
+            }
         }
 
-        var holes = HolesGeometry();
-        var geo = holes is null ? outline : new CombinedGeometry(GeometryCombineMode.Exclude, outline, holes);
-        ctx.DrawGeometry(fill, pen, geo);
+        // 轮廓本身按洞切成残段：擦到的地方就是断开，不会残留任何洞的轮廓线
+        DrawOutlineCut(ctx, pen);
 
         // 圆形的圆心点：抠掉了就不画了
         if (Kind == ShapeKind.Circle)
         {
             var dot = Math.Max(2.6, Width * 0.95);
             if (!HoleCovers(A, dot)) ctx.DrawEllipse(new SolidColorBrush(Stroke), null, A, dot, dot);
+        }
+    }
+
+    /// <summary>把图形的轮廓折线按擦除圆切段画出来（面积擦的“线被啃掉一块”效果）。</summary>
+    private void DrawOutlineCut(DrawingContext ctx, IPen pen)
+    {
+        var segs = OutlineSegments();
+        if (segs is null) return;
+        foreach (var (a, b) in segs) DrawSegmentCut(ctx, pen, a, b);
+    }
+
+    /// <summary>轮廓采样成折线（闭合形状首尾相接）。</summary>
+    private List<(Point A, Point B)>? OutlineSegments()
+    {
+        var box = Box;
+        var pts = new List<Point>();
+        switch (Kind)
+        {
+            case ShapeKind.Rect:
+                if (box.Width <= 0.5 || box.Height <= 0.5) return null;
+                pts.Add(new Point(box.Left, box.Top));
+                pts.Add(new Point(box.Right, box.Top));
+                pts.Add(new Point(box.Right, box.Bottom));
+                pts.Add(new Point(box.Left, box.Bottom));
+                break;
+
+            case ShapeKind.RoundRect:
+            {
+                if (box.Width <= 0.5 || box.Height <= 0.5) return null;
+                var cr = Math.Min(16, Math.Min(box.Width, box.Height) * 0.32);
+                ArcPoints(pts, new Point(box.Left + cr, box.Top + cr), cr, 180, 270, 6);
+                pts.Add(new Point(box.Right - cr, box.Top));
+                ArcPoints(pts, new Point(box.Right - cr, box.Top + cr), cr, 270, 360, 6);
+                pts.Add(new Point(box.Right, box.Bottom - cr));
+                ArcPoints(pts, new Point(box.Right - cr, box.Bottom - cr), cr, 0, 90, 6);
+                pts.Add(new Point(box.Left + cr, box.Bottom));
+                ArcPoints(pts, new Point(box.Left + cr, box.Bottom - cr), cr, 90, 180, 6);
+                break;
+            }
+
+            case ShapeKind.Ellipse:
+                if (box.Width <= 0.5 || box.Height <= 0.5) return null;
+                for (var i = 0; i < 72; i++)
+                {
+                    var a = i * Math.PI * 2 / 72;
+                    pts.Add(new Point(box.Center.X + Math.Cos(a) * box.Width / 2, box.Center.Y + Math.Sin(a) * box.Height / 2));
+                }
+                break;
+
+            case ShapeKind.Circle:
+            {
+                var r = Radius;
+                if (r < 0.8) return null;
+                for (var i = 0; i < 72; i++)
+                {
+                    var a = i * Math.PI * 2 / 72;
+                    pts.Add(new Point(A.X + Math.Cos(a) * r, A.Y + Math.Sin(a) * r));
+                }
+                break;
+            }
+
+            case ShapeKind.Triangle:
+                pts.Add(new Point(box.Center.X, box.Top));
+                pts.Add(new Point(box.Right, box.Bottom));
+                pts.Add(new Point(box.Left, box.Bottom));
+                break;
+
+            case ShapeKind.RightTriangle:
+                pts.Add(new Point(box.Left, box.Bottom));
+                pts.Add(new Point(box.Right, box.Bottom));
+                pts.Add(new Point(box.Left, box.Top));
+                break;
+
+            case ShapeKind.Diamond:
+                pts.Add(new Point(box.Center.X, box.Top));
+                pts.Add(new Point(box.Right, box.Center.Y));
+                pts.Add(new Point(box.Center.X, box.Bottom));
+                pts.Add(new Point(box.Left, box.Center.Y));
+                break;
+
+            case ShapeKind.Star:
+                pts.AddRange(StarPoints(box));
+                break;
+
+            default:
+                return null;
+        }
+
+        if (pts.Count < 2) return null;
+        var segs = new List<(Point A, Point B)>(pts.Count);
+        for (var i = 0; i < pts.Count; i++) segs.Add((pts[i], pts[(i + 1) % pts.Count]));
+        return segs;
+    }
+
+    private static void ArcPoints(List<Point> pts, Point c, double r, double fromDeg, double toDeg, int steps)
+    {
+        for (var i = 0; i <= steps; i++)
+        {
+            var a = (fromDeg + (toDeg - fromDeg) * i / steps) * Math.PI / 180;
+            pts.Add(new Point(c.X + Math.Cos(a) * r, c.Y + Math.Sin(a) * r));
+        }
+    }
+
+    /// <summary>一条线段按擦除圆做区间减法，剩下的部分画出来。</summary>
+    private void DrawSegmentCut(DrawingContext ctx, IPen pen, Point a, Point b)
+    {
+        var v = b - a;
+        var len2 = v.X * v.X + v.Y * v.Y;
+        if (len2 < 0.0001) return;
+        var len = Math.Sqrt(len2);
+
+        var spans = new List<(double A, double B)> { (0.0, 1.0) };
+        foreach (var (c, r) in _holes)
+        {
+            var reach = r + Width / 2;
+            var t0 = ((c.X - a.X) * v.X + (c.Y - a.Y) * v.Y) / len2;
+            var tx = Math.Clamp(t0, 0, 1);
+            var proj = new Point(a.X + v.X * tx, a.Y + v.Y * tx);
+            var dx = c.X - proj.X;
+            var dy = c.Y - proj.Y;
+            var d = Math.Sqrt(dx * dx + dy * dy);
+            if (d >= reach) continue;
+            var half = Math.Sqrt(reach * reach - d * d) / len;
+            spans = CutSpans(spans, t0 - half, t0 + half);
+            if (spans.Count == 0) return;
+        }
+
+        foreach (var (s, e) in spans)
+        {
+            if (e - s <= 0.008) continue;
+            ctx.DrawLine(pen, new Point(a.X + v.X * s, a.Y + v.Y * s), new Point(a.X + v.X * e, a.Y + v.Y * e));
         }
     }
 
