@@ -44,8 +44,14 @@ public sealed class App : Application
         }
     }
 
-    /// <summary>对外显示的版本号（预览版带 Preview 后缀，更新页/关于页/开启动画/提示弹窗统一用它）。</summary>
-    public const string VersionTag = "1.1.01 Preview";
+    /// <summary>
+    /// 是否预览版：正式版钉死 false —— 不再弹「预览版告知」，版本号也不带 Preview 后缀。
+    /// 以后要发预览版，把这里改回 true 即可，提示窗、重启流程都还在。
+    /// </summary>
+    public const bool IsPreview = false;
+
+    /// <summary>对外显示的版本号（更新页/关于页/开启动画统一用它）。</summary>
+    public const string VersionTag = IsPreview ? "1.1.01 Preview" : "1.1.01";
 
     /// <summary>版本代号。</summary>
     public const string VersionName = "普奇罗米·琳达 Puchi Romi Linda";
@@ -177,15 +183,15 @@ public sealed class App : Application
                 return;
             }
 
-            // 「预览版告知」：每次开启应用都先弹这一张（不再按版本号只记一次）。
-            // 点「我已知晓」或右上角关闭 → 记一笔并重启，这一轮重启带 --skip-beta，直接进主栏，
+            // 「预览版告知」：只在预览版弹（App.IsPreview）。正式版一条都不弹，直接进主栏。
+            // 预览版时：点「我已知晓」或右上角关闭 → 记一笔并重启，这一轮重启带 --skip-beta，直接进主栏，
             // 不会自己又弹一次；除此之外的任何重启（设置里重启、托盘重启、向导走完）都不带这个标记，
             // 起来照样先弹一次，符合「只要应用开启就要先弹」。
             // --beta 是调试开关：强制弹一次，关掉后不写配置、不重启（截图用，绝不能污染用户配置）。
             var argv = Environment.GetCommandLineArgs();
             var forceBeta = argv.Any(a => a.Equals("--beta", StringComparison.OrdinalIgnoreCase));
             var skipBeta = argv.Any(a => a.Equals("--skip-beta", StringComparison.OrdinalIgnoreCase));
-            if (forceBeta || !skipBeta)
+            if (IsPreview && (forceBeta || !skipBeta))
             {
                 var beta = new BetaNoticeWindow();
                 beta.Closed += (_, _) =>

@@ -14,7 +14,7 @@
     <ApplicationIcon Condition="'$(TargetFramework)' == 'net10.0-windows10.0.19041'">Assets\AppLogo.ico</ApplicationIcon>
     <BuiltInComInteropSupport Condition="'$(TargetFramework)' == 'net10.0-windows10.0.19041'">true</BuiltInComInteropSupport>
     <Version>1.1.1</Version>
-    <InformationalVersion>1.1.01 Preview</InformationalVersion>
+    <InformationalVersion>1.1.01</InformationalVersion>
     <Product>SmartTeachPen</Product>
     <Company>HelloBang-Dev</Company>
     <AssemblyTitle>SmartTeachPen</AssemblyTitle>

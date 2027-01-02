@@ -1334,7 +1334,7 @@ public sealed class SettingsWindow : Window
 
         var names = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         names.Children.Add(Ui.Label("SmartTeachPen for Windows", 24, StpTheme.Brush(P.Text), FontWeight.Bold));
-        names.Children.Add(Ui.Label($"{App.Version} 阿尼尔娜 Anirna · Avalonia 重写线（预览版）", 12.5, StpTheme.Brush(P.Text)));
+        names.Children.Add(Ui.Label($"{App.VersionTag} {App.VersionName} · Avalonia 重写线", 12.5, StpTheme.Brush(P.Text)));
 
         var copy = new TextBlock
         {
