@@ -1396,7 +1396,7 @@ public sealed class SettingsWindow : Window
         {
             FontSize = 26,
             FontWeight = FontWeight.SemiBold,
-            FontFamily = new FontFamily("Microsoft YaHei UI,Segoe UI"),
+            FontFamily = Ui.TextFont,
             Foreground = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Center
         };

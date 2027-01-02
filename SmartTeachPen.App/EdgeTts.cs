@@ -93,6 +93,8 @@ public static class EdgeTts
     public static async Task<bool> SpeakStreamAsync(string text, string voiceLabel, int rate, CancellationToken token = default)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
+        // 流式播放依赖 NAudio 的输出设备，只有 Windows 有；其它平台直接走整句合成 + 系统播放器
+        if (!PlatformBridge.IsWindows) return false;
         var voiceId = ResolveVoice(voiceLabel);
 
         try { _stream?.Stop(); } catch { }
@@ -123,6 +125,13 @@ public static class EdgeTts
     {
         var path = Path.Combine(Path.GetTempPath(), $"stp-edge-{Guid.NewGuid():N}.mp3");
         File.WriteAllBytes(path, mp3);
+
+        // 非 Windows 没有 NAudio 输出设备，交给系统播放器
+        if (!PlatformBridge.IsWindows)
+        {
+            Stop();
+            return PlatformUnixAudio.Play(path, () => { try { File.Delete(path); } catch { } });
+        }
 
         // mp3 得解码，用 NAudio 的 WaveOut 播；上一句还在念就先掐掉，别叠着念
         try
@@ -277,6 +286,7 @@ public static class EdgeTts
         _reader = null;
         try { _stream?.Stop(); } catch { }
         _stream = null;
+        if (!PlatformBridge.IsWindows) PlatformUnixAudio.Stop();
     }
 
     public static async Task<byte[]?> SynthesizeAsync(string text, string voiceId, int rate,

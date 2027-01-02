@@ -15,6 +15,9 @@ public static class PlatformBridge
     /// <summary>完整原生能力的平台（置顶、点击穿透、GDI 抓屏、全局按键钩子、EDID、注册表）。</summary>
     public static bool HasNativeDesktop => IsWindows;
 
+    /// <summary>跨进程同步对象的名字前缀：Windows 用 Local\ 做会话隔离，Unix 上名字里不允许反斜杠。</summary>
+    public static string Scope => IsWindows ? @"Local\" : "";
+
     private static readonly HashSet<string> Warned = new(StringComparer.Ordinal);
 
     /// <summary>同一个功能只在日志里提示一次，免得每帧刷屏。</summary>

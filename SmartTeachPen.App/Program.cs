@@ -6,11 +6,12 @@ namespace SmartTeachPen.App;
 internal static class Program
 {
     /// <summary>全机唯一的 SmartTeachPen：第二个进程不再直接退出，而是弹一次「重启向导」。</summary>
-    private const string MutexName = @"Local\SmartTeachPen.Avalonia";
-    private const string ActivateName = @"Local\SmartTeachPen.Avalonia.Activate";
+    /// <remarks>Windows 用 Local\ 前缀做会话隔离；Unix 上 .NET 的 Mutex/Event 名不允许反斜杠，所以留空。</remarks>
+    private static readonly string MutexName = PlatformBridge.Scope + "SmartTeachPen.Avalonia";
+    private static readonly string ActivateName = PlatformBridge.Scope + "SmartTeachPen.Avalonia.Activate";
 
     /// <summary>「请重启」信号：重启向导确认后打到这个事件上，正在跑的实例收到就自己退。</summary>
-    public const string ShutdownName = @"Local\SmartTeachPen.Avalonia.Shutdown";
+    public static readonly string ShutdownName = PlatformBridge.Scope + "SmartTeachPen.Avalonia.Shutdown";
 
     private static Mutex? _single;
 

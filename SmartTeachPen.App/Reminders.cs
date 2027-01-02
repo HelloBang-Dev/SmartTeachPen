@@ -327,6 +327,11 @@ public sealed class Reminders : IStpReminders
     {
         var file = _cfg.SoundPath;
         if (string.IsNullOrWhiteSpace(file) || !File.Exists(file)) return;
+        if (!PlatformBridge.IsWindows)
+        {
+            PlatformUnixAudio.Play(file);
+            return;
+        }
         try
         {
             Task.Run(() =>

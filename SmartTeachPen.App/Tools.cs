@@ -351,7 +351,8 @@ public sealed class SnipLayer : Window
             Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, $"snip-{DateTime.Now:yyyyMMdd-HHmmss}.png");
             shot.ToBitmap().Save(path);
-            ClipboardNative.PutImage(shot.Bgra, shot.Width, shot.Height);
+            if (PlatformBridge.IsWindows) ClipboardNative.PutImage(shot.Bgra, shot.Width, shot.Height);
+            else PlatformClipboard.PutImageAsPath(path, this);
             return path;
         }
         catch (Exception ex)

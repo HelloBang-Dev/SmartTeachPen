@@ -8,8 +8,13 @@ namespace SmartTeachPen.App;
 
 public static class Ui
 {
-    public static readonly FontFamily GlyphFont = new("Segoe Fluent Icons,Segoe MDL2 Assets,Microsoft YaHei UI");
-    public static readonly FontFamily TextFont = new("Microsoft YaHei UI,Microsoft YaHei,Segoe UI");
+    public static readonly FontFamily GlyphFont = new(PlatformBridge.IsWindows
+        ? "Segoe Fluent Icons,Segoe MDL2 Assets,Microsoft YaHei UI"
+        : "Segoe Fluent Icons,Segoe MDL2 Assets,Noto Sans Symbols 2,DejaVu Sans,Symbola,Noto Sans CJK SC");
+
+    public static readonly FontFamily TextFont = new(PlatformBridge.IsWindows
+        ? "Microsoft YaHei UI,Microsoft YaHei,Segoe UI"
+        : "PingFang SC,Hiragino Sans GB,Noto Sans CJK SC,Source Han Sans SC,WenQuanYi Micro Hei,Inter,Helvetica Neue");
 
     /// <summary>
     /// 判断这次按下算不算「按下了」：鼠标看左键，触摸和笔一律算按下。

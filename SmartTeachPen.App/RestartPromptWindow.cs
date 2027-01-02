@@ -34,7 +34,7 @@ public sealed class RestartPromptWindow : Window
         ShowInTaskbar = true;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = PageBg;
-        FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI Variable Text, Segoe UI");
+        FontFamily = Ui.TextFont;
         try
         {
             Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://SmartTeachPen/Assets/AppLogo.ico")));

@@ -74,6 +74,11 @@ public static class Tts
 
     private static void SpeakSapi(string text, int rate, string voice, int volume = -1)
     {
+        if (!PlatformBridge.IsWindows)
+        {
+            PlatformUnixSpeech.Speak(text, rate, voice, volume);
+            return;
+        }
         Task.Run(() =>
         {
             try
@@ -132,6 +137,7 @@ public static class Tts
 
     private static List<string> SapiVoices()
     {
+        if (!PlatformBridge.IsWindows) return PlatformUnixSpeech.Voices();
         if (_voices is not null) return _voices;
         var result = new List<string>();
         try

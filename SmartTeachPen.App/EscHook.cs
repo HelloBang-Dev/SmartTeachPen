@@ -28,15 +28,27 @@ public sealed class EscHook : IDisposable
 
     private IntPtr _handle;
     private HookProc? _proc;
+    private bool _x11;
 
     public event Action? Esc;
 
-    public bool Installed => _handle != IntPtr.Zero;
+    public bool Installed => _handle != IntPtr.Zero || _x11;
 
     public void Install()
     {
-        if (_handle != IntPtr.Zero) return;
-        if (!PlatformBridge.IsWindows) { PlatformBridge.Unsupported("全局 Esc 钩子（依赖原生窗口焦点走 KeyDown）"); return; }
+        if (_handle != IntPtr.Zero || _x11) return;
+
+        // Linux：在根窗口抓 Esc，焦点在谁身上都能收到
+        if (PlatformBridge.IsLinux)
+        {
+            _x11 = PlatformX11.GrabEscape(() => Esc?.Invoke());
+            if (!_x11) Log.Info("X11 抓 Esc 失败，改用窗口焦点下的 KeyDown（Wayland 下只能这样）");
+            return;
+        }
+
+        // macOS：窗口 makeKeyAndOrderFront 之后由批注层的 KeyDown 收 Esc，不装系统级监听
+        if (!PlatformBridge.IsWindows) return;
+
         _proc = Callback;
         _handle = SetWindowsHookEx(WhKeyboardLl, _proc, GetModuleHandle(null), 0);
         if (_handle == IntPtr.Zero) Log.Info("Esc 钩子安装失败：" + Marshal.GetLastWin32Error());
@@ -44,6 +56,11 @@ public sealed class EscHook : IDisposable
 
     public void Uninstall()
     {
+        if (_x11)
+        {
+            PlatformX11.UngrabEscape();
+            _x11 = false;
+        }
         if (_handle != IntPtr.Zero)
         {
             UnhookWindowsHookEx(_handle);

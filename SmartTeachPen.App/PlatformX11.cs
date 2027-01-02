@@ -33,6 +33,21 @@ internal static class PlatformX11
     [DllImport(Lib)] private static extern int XFlush(IntPtr d);
     [DllImport(Lib)] private static extern int XFree(IntPtr p);
     [DllImport(Lib)] private static extern int XSetInputFocus(IntPtr d, IntPtr w, int revertTo, IntPtr time);
+    [DllImport(Lib)] private static extern int XGrabKey(IntPtr d, int keycode, uint modifiers, IntPtr grabWindow,
+        bool ownerEvents, int pointerMode, int keyboardMode);
+    [DllImport(Lib)] private static extern int XUngrabKey(IntPtr d, int keycode, uint modifiers, IntPtr grabWindow);
+    [DllImport(Lib)] private static extern byte XKeysymToKeycode(IntPtr d, nuint keysym);
+    [DllImport(Lib)] private static extern int XPending(IntPtr d);
+    [DllImport(Lib)] private static extern int XNextEvent(IntPtr d, IntPtr evtReturn);
+    [DllImport(Lib)] private static extern int XSync(IntPtr d, bool discard);
+
+    private const nuint KeyEscape = 0xFF1B;
+    private const uint AnyModifier = 1u << 15;
+    private const int GrabModeAsync = 1;
+    private const int KeyPress = 2;
+
+    private static Thread? _escThread;
+    private static volatile bool _escRunning;
     [DllImport(Lib)] private static extern bool XFetchName(IntPtr d, IntPtr w, out IntPtr name);
 
     [DllImport(Lib)]
@@ -70,6 +85,73 @@ internal static class PlatformX11
     }
 
     internal static bool Ready => Display != IntPtr.Zero;
+
+    /// <summary>
+    /// 在根窗口上抓 Esc（任意修饰键组合），批注期间不管焦点在谁身上都能收到。
+    /// 事件只能从抓键的同一个连接读，所以单开一个后台线程轮询 XPending。
+    /// </summary>
+    internal static bool GrabEscape(Action onEsc)
+    {
+        var d = Display;
+        if (d == IntPtr.Zero) return false;
+        try
+        {
+            var root = XDefaultRootWindow(d);
+            var code = XKeysymToKeycode(d, KeyEscape);
+            if (code == 0) return false;
+
+            UngrabEscape();
+            XGrabKey(d, code, AnyModifier, root, false, GrabModeAsync, GrabModeAsync);
+            XSync(d, false);
+
+            _escRunning = true;
+            _escThread = new Thread(() =>
+            {
+                var buf = Marshal.AllocHGlobal(192);
+                try
+                {
+                    while (_escRunning)
+                    {
+                        var guard = 0;
+                        while (_escRunning && XPending(d) > 0 && guard++ < 64)
+                        {
+                            XNextEvent(d, buf);
+                            if (Marshal.ReadInt32(buf) != KeyPress) continue;
+                            try { onEsc(); } catch { }
+                        }
+                        Thread.Sleep(25);
+                    }
+                }
+                catch { }
+                finally { Marshal.FreeHGlobal(buf); }
+            })
+            { IsBackground = true, Name = "stp-esc-x11" };
+            _escThread.Start();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"X11 抓 Esc 失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    internal static void UngrabEscape()
+    {
+        _escRunning = false;
+        try { _escThread?.Join(300); } catch { }
+        _escThread = null;
+        var d = Display;
+        if (d == IntPtr.Zero) return;
+        try
+        {
+            var root = XDefaultRootWindow(d);
+            var code = XKeysymToKeycode(d, KeyEscape);
+            if (code != 0) XUngrabKey(d, code, AnyModifier, root);
+            XSync(d, false);
+        }
+        catch { }
+    }
 
     /// <summary>X11 根窗口上的光标物理坐标。</summary>
     internal static PixelPoint? Cursor()

@@ -5,7 +5,7 @@ namespace SmartTeachPen.App;
 /// <summary>路径约定：程序目录只读放 exe 与资源，可变数据统一在 %LOCALAPPDATA%\SmartTeachPen。</summary>
 public static class AppPaths
 {
-    public static string BaseDir { get; } = AppContext.BaseDirectory.TrimEnd('\\');
+    public static string BaseDir { get; } = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, '\\');
 
     public static string Root { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SmartTeachPen");
