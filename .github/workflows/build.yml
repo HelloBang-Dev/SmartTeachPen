@@ -58,7 +58,7 @@ jobs:
           BIN=out/linux-x64/SmartTeachPen
           chmod +x "$BIN"
           xvfb-run -a --server-args="-screen 0 1920x1080x24" \
-            "$BIN" --skip-beta --font-check > /tmp/stp.out 2>&1 &
+            "$BIN" --skip-beta --no-oobe --font-check > /tmp/stp.out 2>&1 &
           PID=$!
           for i in $(seq 1 28); do kill -0 $PID 2>/dev/null || break; sleep 1; done
           ALIVE=0; kill -0 $PID 2>/dev/null && ALIVE=1
@@ -114,7 +114,7 @@ jobs:
           BIN=out/${{ matrix.rid }}/SmartTeachPen
           file "$BIN"
           chmod +x "$BIN"
-          "$BIN" --skip-beta --font-check > /tmp/stp.out 2>&1 &
+          "$BIN" --skip-beta --no-oobe --font-check > /tmp/stp.out 2>&1 &
           PID=$!
           for i in $(seq 1 28); do kill -0 $PID 2>/dev/null || break; sleep 1; done
           ALIVE=0; kill -0 $PID 2>/dev/null && ALIVE=1
