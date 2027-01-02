@@ -42,12 +42,30 @@ internal static class PlatformX11
     [DllImport(Lib)] private static extern int XSync(IntPtr d, bool discard);
 
     private const nuint KeyEscape = 0xFF1B;
-    private const uint AnyModifier = 1u << 15;
+    private const uint LockMask = 0x02;
+    private const uint Mod2Mask = 0x10;
     private const int GrabModeAsync = 1;
     private const int KeyPress = 2;
 
+    /// <summary>抓键必须把这四种修饰组合都占住，否则开着大写或数字锁的机器上 Esc 会漏。</summary>
+    private static readonly uint[] EscapeModifiers = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int XErrorHandler(IntPtr display, IntPtr errorEvent);
+
+    [DllImport(Lib)] private static extern IntPtr XSetErrorHandler(XErrorHandler handler);
+
+    private static XErrorHandler? _errorHandler;
     private static Thread? _escThread;
     private static volatile bool _escRunning;
+
+    /// <summary>X 的异步错误（比如 Esc 已被别的程序抓走报 BadAccess）默认会打一堆东西，这里直接吃掉。</summary>
+    private static void EnsureErrorHandler()
+    {
+        if (_errorHandler is not null) return;
+        _errorHandler = (d, e) => 0;
+        try { XSetErrorHandler(_errorHandler); } catch { }
+    }
     [DllImport(Lib)] private static extern bool XFetchName(IntPtr d, IntPtr w, out IntPtr name);
 
     [DllImport(Lib)]
@@ -100,8 +118,11 @@ internal static class PlatformX11
             var code = XKeysymToKeycode(d, KeyEscape);
             if (code == 0) return false;
 
+            EnsureErrorHandler();
             UngrabEscape();
-            XGrabKey(d, code, AnyModifier, root, false, GrabModeAsync, GrabModeAsync);
+            // 四种修饰组合各抓一次：AnyModifier 在不少合成器上其实不覆盖 Lock/Mod2
+            foreach (var mods in EscapeModifiers)
+                XGrabKey(d, code, mods, root, false, GrabModeAsync, GrabModeAsync);
             XSync(d, false);
 
             _escRunning = true;
@@ -147,7 +168,11 @@ internal static class PlatformX11
         {
             var root = XDefaultRootWindow(d);
             var code = XKeysymToKeycode(d, KeyEscape);
-            if (code != 0) XUngrabKey(d, code, AnyModifier, root);
+            if (code != 0)
+            {
+                foreach (var mods in EscapeModifiers)
+                    XUngrabKey(d, code, mods, root);
+            }
             XSync(d, false);
         }
         catch { }

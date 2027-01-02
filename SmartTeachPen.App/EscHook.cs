@@ -29,14 +29,15 @@ public sealed class EscHook : IDisposable
     private IntPtr _handle;
     private HookProc? _proc;
     private bool _x11;
+    private bool _macTap;
 
     public event Action? Esc;
 
-    public bool Installed => _handle != IntPtr.Zero || _x11;
+    public bool Installed => _handle != IntPtr.Zero || _x11 || _macTap;
 
     public void Install()
     {
-        if (_handle != IntPtr.Zero || _x11) return;
+        if (_handle != IntPtr.Zero || _x11 || _macTap) return;
 
         // Linux：在根窗口抓 Esc，焦点在谁身上都能收到
         if (PlatformBridge.IsLinux)
@@ -46,7 +47,13 @@ public sealed class EscHook : IDisposable
             return;
         }
 
-        // macOS：窗口 makeKeyAndOrderFront 之后由批注层的 KeyDown 收 Esc，不装系统级监听
+        // macOS：CGEventTap 全局监听，没授权时退回窗口焦点
+        if (PlatformBridge.IsMacOS)
+        {
+            _macTap = PlatformMac.GrabEscape(() => Esc?.Invoke());
+            return;
+        }
+
         if (!PlatformBridge.IsWindows) return;
 
         _proc = Callback;
@@ -60,6 +67,11 @@ public sealed class EscHook : IDisposable
         {
             PlatformX11.UngrabEscape();
             _x11 = false;
+        }
+        if (_macTap)
+        {
+            PlatformMac.UngrabEscape();
+            _macTap = false;
         }
         if (_handle != IntPtr.Zero)
         {

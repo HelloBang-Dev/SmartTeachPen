@@ -36,12 +36,14 @@ internal static class PlatformUnixScreen
         ? new[] { $"screencapture -x -t png '{path}'" }
         : new[]
         {
-            $"grim '{path}'",                       // wlroots / Wayland
-            $"gnome-screenshot -f '{path}'",        // GNOME
-            $"spectacle -b -n -o '{path}'",         // KDE
-            $"scrot -o '{path}'",                   // X11 通用
-            $"import -window root '{path}'",        // ImageMagick
-            $"xfce4-screenshooter -f -s '{path}'",  // XFCE
+            $"grim '{path}'",                          // wlroots / 纯 Wayland
+            $"gnome-screenshot -f '{path}'",            // GNOME
+            $"spectacle -b -n -o '{path}'",             // KDE
+            $"scrot -o '{path}'",                       // X11 通用
+            $"import -window root '{path}'",            // ImageMagick
+            $"ksnip -f -o '{path}'",                    // 跨桌面截图工具
+            $"xfce4-screenshooter -f -s '{path}'",      // XFCE
+            $"gnome-screenshot -f '{path}' -d 0",
         };
 
     private static bool Grab(string path)
@@ -52,7 +54,8 @@ internal static class PlatformUnixScreen
                 return true;
             try { if (File.Exists(path)) File.Delete(path); } catch { }
         }
-        PlatformBridge.Unsupported("抓屏（没找到可用截图工具：grim / gnome-screenshot / spectacle / scrot / import）");
+        Log.Warn("抓屏失败：没找到可用的截图工具（grim / gnome-screenshot / spectacle / scrot / import / ksnip / xfce4-screenshooter）。"
+               + " Wayland 会话还需要在系统设置 › 隐私里允许本应用录制屏幕。");
         return false;
     }
 

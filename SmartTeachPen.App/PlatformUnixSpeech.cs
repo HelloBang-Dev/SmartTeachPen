@@ -46,12 +46,11 @@ internal static class PlatformUnixSpeech
     {
         if (Has("spd-say"))
         {
-            // spd-say 的 -50..50 是语速，-100..100 是音量
+            // spd-say 的 -r 是 −50..50 的语速
             var args = new List<string> { "-r", Math.Clamp(rate * 4, -50, 50).ToString() };
             if (!string.IsNullOrWhiteSpace(voice)) { args.Add("-l"); args.Add(VoiceToLang(voice)); }
             args.Add(text);
             if (Run("/usr/bin/spd-say", args.ToArray())) return;
-            if (Run("/usr/bin/spd-say", args.Skip(2).ToArray())) return;
         }
         if (Has("espeak-ng"))
         {
@@ -103,12 +102,7 @@ internal static class PlatformUnixSpeech
         {
             try { if (File.Exists(Path.Combine(d, name))) return true; } catch { }
         }
-        return name switch
-        {
-            "spd-say" => File.Exists("/usr/bin/spd-say"),
-            "espeak-ng" => File.Exists("/usr/bin/espeak-ng"),
-            _ => false
-        };
+        return File.Exists(Path.Combine("/usr/bin", name)) || File.Exists(Path.Combine("/usr/local/bin", name));
     }
 
     /// <summary>可选语音列表：macOS 解析 say -v ?，Linux 解析 espeak-ng --voices。</summary>
