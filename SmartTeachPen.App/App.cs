@@ -52,6 +52,8 @@ public sealed class App : Application
 
     private static Mutex? _mutex;
     private static EventWaitHandle? _activate;
+    private static EventWaitHandle? _shutdown;
+    private static Thread? _shutdownThread;
     private static Thread? _activateThread;
     private static DispatcherTimer? _weatherTimer;
     private static SplashWindow? _splash;
@@ -116,12 +118,31 @@ public sealed class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        // 每次启动先看数据目录：没有 data 就当成全新安装 —— 建好目录，并且强制走一遍欢迎向导
+        var freshData = !Directory.Exists(AppPaths.Data);
         AppPaths.EnsureAll();
         Settings = AppSettings.Load();
+        if (freshData)
+        {
+            Settings.OobeDone = false;
+            try { Settings.Save(); } catch { }
+            Log.Info("数据目录不存在：按全新安装处理，重建 data 并重走欢迎向导");
+        }
         StpTheme.Apply(Settings);
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            // 已有实例在跑，这一轮只是「第二个实例」：不初始化主栏和插件，只弹一次重启向导
+            if (Program.SecondInstance)
+            {
+                var prompt = new RestartPromptWindow();
+                desktop.MainWindow = prompt;
+                prompt.Show();
+                Log.Info("检测到已有实例在运行，弹出重启向导");
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+
             // 单实例由 Program.Main 的互斥量把关（第二个进程根本起不来），这里只建「叫到前面」的事件
             _activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SmartTeachPen.Avalonia.Activate");
             _activateThread = new Thread(() =>
@@ -129,6 +150,22 @@ public sealed class App : Application
                 while (_activate.WaitOne())
                     Dispatcher.UIThread.Post(() => Capsule?.OpenSettings());
             }) { IsBackground = true, Name = "stp-activate" };
+
+            // 「重启向导」确认后，第二个实例往这个事件上打一枪，本实例收到就保存并退出
+            _shutdown = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShutdownName);
+            _shutdownThread = new Thread(() =>
+            {
+                try
+                {
+                    while (_shutdown.WaitOne())
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            Log.Info("收到重启请求，退出当前实例");
+                            ExitApp();
+                        });
+                }
+                catch (Exception ex) { Log.Error("重启信号监听结束", ex); }
+            }) { IsBackground = true, Name = "stp-shutdown" };
 
             // 首次启动：应用主体（胶囊 / 托盘 / 批注 / 插件 / 天气）全部不启动，屏幕上只露出向导。
             // 向导走完后重启整个进程，重启后才是带全部功能的正常 SmartTeachPen。
@@ -158,6 +195,7 @@ public sealed class App : Application
             }
 
             _activateThread.Start();
+            _shutdownThread.Start();
 
             // 「预览版告知」：每次开启应用都先弹这一张（不再按版本号只记一次）。
             // 点「我已知晓」或右上角关闭 → 记一笔并重启，这一轮重启带 --skip-beta，直接进主栏，
