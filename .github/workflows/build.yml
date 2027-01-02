@@ -89,11 +89,16 @@ jobs:
 
   macos:
     name: macOS (arm64 / x64)
-    runs-on: macos-14
+    # macos-14 这标签已经下线了（2026），点了会 1 秒内被取消；苹果芯片和 Intel 各自用对应镜像
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        rid: [ osx-arm64, osx-x64 ]
+        include:
+          - rid: osx-arm64
+            os: macos-15
+          - rid: osx-x64
+            os: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
